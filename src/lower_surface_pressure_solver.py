@@ -1,8 +1,8 @@
 import os
+import warnings
 
 import numpy as np
 import pyvista as pv
-from scipy.interpolate import interp1d
 from stl import mesh
 
 from velocity_altitude_map import calculate_dynamic_pressure, calculate_pressure
@@ -89,28 +89,54 @@ class SurfaceMeshAnalyzer:
         self.calculate_normal_vector()
         self.angles = self.calculate_angle_from_normal_vector(freestream_direction)
 
-    def calculate_exact_pressure_coefficients_cell(self, TM_tabulation, stag_properties, p_inf, q_inf):
+    def calculate_ray_angles(self, cone_vertex=(0.0, 0.0, 0.0)):
+        """
+        Angle (radians) between the +x cone axis and the ray from the cone
+        vertex to each cell centre. This, not the slope of the cell, is the
+        coordinate the Taylor-Maccoll solution depends on.
+        """
+        dx, dy, dz = (self.mesh.vectors.mean(axis=1) - np.asarray(cone_vertex, dtype=float)).T
+        return np.arctan2(np.hypot(dy, dz), dx)
+
+    def calculate_exact_pressure_coefficients_cell(self, TM_tabulation, stag_properties, p_inf, q_inf,
+                                                   cone_vertex=(0.0, 0.0, 0.0)):
+        """
+        Pressure, lift and drag coefficients per cell from the Taylor-Maccoll solution.
+
+        Parameters
+        ----------
+        TM_tabulation : pd.DataFrame
+            Output of ConicalFlowAnalyzer.tabulate_tm_shock_to_cone().
+        stag_properties : dict
+            Post-shock stagnation properties; only "P0" is read.
+        p_inf, q_inf : float
+            Freestream static and dynamic pressure, in the units of P0.
+        cone_vertex : sequence of float
+            Vertex of the generating cone in mesh coordinates.
+        """
         if self.angles is None:
             raise ValueError("Angles have not been computed. Run analyze_mesh() first.")
 
         theta_ref = TM_tabulation["Theta (radians)"].values
-        mach_ref = TM_tabulation["Mach"].values
-        P_P0_ref = TM_tabulation["P/P0"].values
-        T_T0_ref = TM_tabulation["T/T0"].values
-        rho_rho0_ref = TM_tabulation["rho/rho0"].values
+        self.ray_angles = self.calculate_ray_angles(cone_vertex)
 
-        mach_interp = interp1d(theta_ref, mach_ref, kind="linear", bounds_error=False, fill_value="extrapolate")
-        P_P0_interp = interp1d(theta_ref, P_P0_ref, kind="linear", bounds_error=False, fill_value="extrapolate")
-        T_T0_interp = interp1d(theta_ref, T_T0_ref, kind="linear", bounds_error=False, fill_value="extrapolate")
-        rho_rho0_interp = interp1d(theta_ref, rho_rho0_ref, kind="linear", bounds_error=False, fill_value="extrapolate")
+        # The solution exists only between the cone and the shock. np.interp
+        # holds the end value outside it rather than extrapolating.
+        outside = np.count_nonzero((self.ray_angles < theta_ref[0]) | (self.ray_angles > theta_ref[-1]))
+        if outside:
+            warnings.warn(f"{outside} of {len(self.ray_angles)} cells lie outside the conical flow field; "
+                          "they were given the value at its nearest boundary", stacklevel=2)
 
-        self.cell_mach = mach_interp(self.angles)
-        cell_P_P0 = P_P0_interp(self.angles)
+        def lookup(column):
+            return np.interp(self.ray_angles, theta_ref, TM_tabulation[column].values)
+
+        self.cell_mach = lookup("Mach")
+        cell_P_P0 = lookup("P/P0")
         # Stored on self (matching self.cell_mach above) rather than kept
         # local: export_to_vtk() already has commented-out lines expecting
         # self.cell_T_T0 / self.cell_rho_rho0 to exist.
-        self.cell_T_T0 = T_T0_interp(self.angles)
-        self.cell_rho_rho0 = rho_rho0_interp(self.angles)
+        self.cell_T_T0 = lookup("T/T0")
+        self.cell_rho_rho0 = lookup("rho/rho0")
 
         # Look into stag_properties to get stagnation pressure (P0)
         P0 = stag_properties["P0"]
@@ -210,16 +236,9 @@ if __name__ == "__main__":
                   f'Normal Vector = {analyzer.normal_vectors[i]}, '
                   f'Angle (deg) = {np.degrees(analyzer.angles[i]):.2f}')
 
-    from taylor_maccoll_solver import TaylorMaccollSolver
-    tm_solver = TaylorMaccollSolver(gamma=1.2)
-
-    # Conical Shock Conditions at M=10, gamma=1.2
+    from conical_flow_analyzer import ConicalFlowAnalyzer
     theta_s = np.radians(20)  # Example shock angle
-    theta_c = np.radians(18.1951829)
-    Mc = 6.41062720
-    V_0, Vr0, dVr0 = tm_solver.calculate_velocity_components(Mc, theta_c, theta_c)
-
-    results_df = tm_solver.tabulate_from_shock_to_cone(theta_s, theta_c, Vr0, dVr0)
+    results_df = ConicalFlowAnalyzer(M1=10, gamma=1.2).tabulate_tm_shock_to_cone(theta_s)
 
     altitude = 30000 # meters
     p_inf = calculate_pressure(altitude)

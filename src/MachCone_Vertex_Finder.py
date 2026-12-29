@@ -5,8 +5,8 @@ Purpose: Locates the Mach cone vertex from left-side leading-edge geometry,
 per Eqn 2.18 of Bowcutt's dissertation (see mach_vertex() below).
 
 Expects a .nmb file with leading-edge coordinate data (see
-read_nmb_file() for the expected format); no such file currently ships
-with this repo, so this script cannot be run end-to-end yet.
+read_nmb_file() for the expected format), such as
+src/inputs/LeadingEdgeData_LeftSide.nmb.
 ==================================================
 '''
 
@@ -51,7 +51,7 @@ def read_nmb_file(file_ID):
 
 
 
-def mach_vertex(chords, ref_length):
+def mach_vertex(chords, ref_length, M):
     """
     This function takes non-dimensionalized chords and runs through Eqn 2.18
     from Bowcutt's dissertation obtaining chords of the Mach cone vertex.
@@ -60,10 +60,12 @@ def mach_vertex(chords, ref_length):
     ----------
     chords : A 46x3 array of non-dimensionalized leading edge data
     ref_length : Reference length
+    M : Freestream Mach number
 
     Returns
     -------
-    mach_vertex_chords : A 1x3 array of x, y, z chords for the Mach cone vertex
+    mach_vertex_chords : A 1x3 array of x, y, z chords for the Mach cone vertex.
+        y is positive downward, i.e. negated from the leading-edge file.
     """
 
     x_v = chords[0, 0]     #ID dimensionless chords for vertex
@@ -71,11 +73,10 @@ def mach_vertex(chords, ref_length):
     y_wt = -chords[45, 1]  #And for wingtip
     z_wt = chords[45, 2]
 
-    # Mach angle mu = asin(1/M) for M = 10 (matches the mu convention used
-    # elsewhere, e.g. Point.mu in point.py). Must stay in radians: math.tan()
-    # expects radians, and its output is a dimensionless slope, not an angle,
-    # so it must never be passed through math.degrees().
-    mu = math.asin(0.1)
+    # Must stay in radians: math.tan() expects radians, and its output is a
+    # dimensionless slope, not an angle, so it must never be passed through
+    # math.degrees().
+    mu = math.asin(1 / M)
     tan_mu = math.tan(mu)
     c = y_v + x_v * tan_mu - y_wt  #Obtain c
 
@@ -84,16 +85,9 @@ def mach_vertex(chords, ref_length):
     x_e_dem = 2 * tan_mu * (c - tan_mu)
     x_e = x_e_num / x_e_dem
 
-    # Find y. NOTE: Eqn 2.18b in the paper is
-    #   ye = +[(1-ze)**2 * tan(mu)**2 - x_wt**2]**0.5 + y_wt
-    # (positive square root), but this line uses the negative root. That
-    # may be an intentional choice of the physically-relevant branch given
-    # this file's y-sign convention (y_v/y_wt are negated from the raw
-    # file values just above), or it may be a sign bug -- it can't be
-    # settled without a real .nmb file to run this end-to-end against, and
-    # no such file exists in this repo (see module docstring). Flagging
-    # for follow-up once test data is available, rather than guessing.
-    y_e = -((1 - x_e) ** 2 * tan_mu ** 2 - z_wt ** 2) ** 0.5 + y_wt
+    # Find y, Eqn 2.18b: the positive root puts both the nose and the
+    # wingtip on the Mach cone; the negative root misses the nose.
+    y_e = ((1 - x_e) ** 2 * tan_mu ** 2 - z_wt ** 2) ** 0.5 + y_wt
 
     #Find z
     z_e = 0
@@ -106,14 +100,14 @@ def mach_vertex(chords, ref_length):
 
 
 if __name__ == "__main__":
-    file_path = 'LeadingEdgeData_LeftSide.nmb'
+    file_path = 'src/inputs/LeadingEdgeData_LeftSide.nmb'
     try:
         file_data = read_nmb_file(file_path)
         ref_length = file_data["ref_length"]
         dim_chordinates = file_data["non_dim_chords"]
         print(dim_chordinates)
 
-        mach_vertex_chords = mach_vertex(dim_chordinates, ref_length)
+        mach_vertex_chords = mach_vertex(dim_chordinates, ref_length, M=10)
         print(mach_vertex_chords)
 
     except Exception as e:

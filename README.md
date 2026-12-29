@@ -7,7 +7,7 @@ HyPyRider (**Hy**personic **Py**thon-based wave**Rider** design tool) is a Pytho
 - **Conical flow analysis**: oblique shock and Taylor-Maccoll solvers, chained together end-to-end, plus isentropic flow relations.
 - **Axisymmetric Method of Characteristics (MoC) solver**: a predictor-corrector point solver and a full characteristic-mesh builder, following Bowcutt's 1986 dissertation.
 - **Lower (compression) surface analysis**: traces streamlines through the conical flow field to build waverider lower-surface geometry, then computes per-cell pressure/lift/drag coefficients (both exact, from the Taylor-Maccoll solution, and Newtonian) with VTK export for visualization.
-- **Supporting utilities**: atmospheric property and dynamic-pressure mapping, leading-edge geometry file parsing, Mach cone vertex location, and a general grid-metric/characteristic-line integrator.
+- **Supporting utilities**: atmospheric property (1976 standard atmosphere to 86 km) and dynamic-pressure mapping, leading-edge geometry file parsing, Mach cone vertex location, and a general grid-metric/characteristic-line integrator.
 
 Upper-surface (expansion) analysis and inlet design are not yet part of `main` -- some of that work exists on other, unmerged branches.
 
@@ -100,7 +100,7 @@ Automated tests live in `tests/` and run via `pytest`, configured by `pytest.ini
 pytest
 ```
 
-Any bug fix or new solver logic should keep existing tests passing and add new tests alongside it. Test coverage spans the isentropic, oblique shock, Taylor-Maccoll, and MoC point solvers, plus `point.py`, `process_LE_points.py`, `metric_derivative_solver.py`, and `velocity_altitude_map.py`. The streamline integrator and surface pressure solver still have no automated tests.
+Any bug fix or new solver logic should keep existing tests passing and add new tests alongside it. Test coverage spans the isentropic, oblique shock, Taylor-Maccoll, and MoC point solvers, plus `point.py`, `process_LE_points.py`, `metric_derivative_solver.py`, `velocity_altitude_map.py`, `MachCone_Vertex_Finder.py`, the streamline integrator and the surface pressure solver.
 
 A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full suite on every push and pull request against `main`, on Python 3.12 (the version `requirements.txt` is pinned against).
 

@@ -290,9 +290,10 @@ class TaylorMaccollSolver:
         # Lists to store results
         results = [[theta, M, Vr, dVr, p_ratio, t_ratio, rho_ratio]]  # Log initial conditions
 
-        while abs(theta - theta_s) > 1e-3:  # Continue until reach shock angle
-            # Perform RK4 step
-            Vr, dVr = self.rk4_step(theta, Vr, dVr)
+        while theta_s - theta > 1e-12:
+            # Shorten the last step so the table ends exactly at the shock
+            h = min(self.h, theta_s - theta)
+            Vr, dVr = self.rk4_step(theta, Vr, dVr, h)
             M = self.calculate_Mach_from_components(Vr, dVr)
 
             isentropic_properties = isentropic_solver.isentropic_relations(M)
@@ -300,7 +301,7 @@ class TaylorMaccollSolver:
             t_ratio = isentropic_properties["Static Temperature Ratio (T/T0)"]
             rho_ratio = isentropic_properties["Static Density Ratio (rho/rho0)"]
 
-            theta += self.h
+            theta += h
 
             # Save current results
             results.append([theta, M, Vr, dVr, p_ratio, t_ratio, rho_ratio])
