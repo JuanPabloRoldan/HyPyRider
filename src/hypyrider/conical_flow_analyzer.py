@@ -1,4 +1,6 @@
+import numpy as np
 import pandas as pd
+from scipy.optimize import brentq
 
 from hypyrider.oblique_shock_solver import ObliqueShockSolver
 from hypyrider.taylor_maccoll_solver import TaylorMaccollSolver
@@ -69,3 +71,18 @@ class ConicalFlowAnalyzer:
         # Tabulate results from shock to cone
         df = self.tm_solver.tabulate_from_shock_to_cone(theta_s, theta_c, V_r0, V_theta0)
         return df
+
+    def shock_angle(self, theta_c: float) -> float:
+        """
+        Finds the shock angle that a cone at zero incidence produces.
+
+        Parameters:
+            theta_c (float): Cone half-angle in radians. Meant for the slender
+                cones waveriders are cut from; the shock must lie below 60 degrees.
+
+        Returns:
+            float: Shock angle in radians.
+        """
+        # The shock lies outside both the cone and the Mach cone
+        lowest = max(theta_c, np.arcsin(1 / self.M1)) + 1e-4
+        return brentq(lambda theta_s: self.solve_taylor_maccoll(theta_s)[0] - theta_c, lowest, np.radians(60))
