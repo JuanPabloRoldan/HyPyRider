@@ -7,7 +7,7 @@ from conical_flow_analyzer import ConicalFlowAnalyzer
 
 
 class StreamlineIntegrator:
-    def __init__(self, gamma, M1, theta_s):
+    def __init__(self, gamma, M1, theta_s, n_steps=50):
         """
         Initializes the streamline integrator.
         This includes creating an instance of the conical flow solver,
@@ -18,7 +18,9 @@ class StreamlineIntegrator:
             gamma (float): Specific heat ratio for the fluid.
             M1 (float): Freestream Mach number upstream of the shock.
             theta_s (float): Shock wave angle in radians.
+            n_steps (int): Integration steps per streamline.
         """
+        self.n_steps = n_steps
         self.gamma = gamma
         self.M1 = M1
         self.theta_s = theta_s
@@ -31,9 +33,25 @@ class StreamlineIntegrator:
         # Tabulate post-shock flow properties from shock angle to the cone angle
         self.TM_tabulation = self.conical_analyzer.tabulate_tm_shock_to_cone(theta_s)
 
+    def _dtheta_dlnx(self, theta):
+        """Change of ray angle along a streamline per unit ln(x)."""
+        table = self.TM_tabulation
+        V_r = np.interp(theta, table['Theta (radians)'], table['V_r'])
+        V_theta = np.interp(theta, table['Theta (radians)'], table['V_theta'])
+        return V_theta * np.cos(theta) / (V_r * np.cos(theta) - V_theta * np.sin(theta))
+
     def trace_streamline(self, x, y, z, streamline_id):
         """
-        Traces a streamline starting from the given leading-edge (LE) normalized coordinates.
+        Traces a streamline from a leading-edge (LE) point to the base plane.
+
+        In conical flow the velocity depends only on the ray angle theta from
+        the cone vertex, which is the coordinate origin, so with r = x/cos(theta)
+        a streamline obeys
+
+            d(theta)/d(ln x) = V_theta cos(theta) / (V_r cos(theta) - V_theta sin(theta))
+
+        RK4 in ln(x) runs from the LE to x = 1 exactly, so the last point is on
+        the base plane with nothing to correct afterwards.
 
         Parameters:
             x (float): Normalized x-coordinate of the LE point.
@@ -44,60 +62,31 @@ class StreamlineIntegrator:
         Returns:
             None (stores streamline points in self.streamline_data)
         """
-        theta = self.theta_s
-        streamline_points = []
-        order = 0 # tracks # of points in a streamline
+        radius = np.hypot(y, z)
+        theta = np.arctan2(radius, x)
+        # The LE must lie on the shock cone; elsewhere this flow does not apply.
+        # The tolerance admits fitted LE curves; the velocity just behind the
+        # shock is used for a point slightly outside it.
+        if not np.isclose(theta, self.theta_s, rtol=0, atol=np.radians(0.1)):
+            raise ValueError(f"streamline {streamline_id} starts at a ray angle of {np.degrees(theta):.3f} deg, "
+                             f"not on the {np.degrees(self.theta_s):.3f} deg shock cone")
 
-        # **Store the first point explicitly (the leading edge point)**
-        streamline_points.append([x * self.ref_length,
-                                y * self.ref_length,
-                                z * self.ref_length, streamline_id, order])
-        order += 1  # Increment order before stepping forward
+        L = self.ref_length
+        streamline_points = [[x * L, y * L, z * L, streamline_id, 0]]
 
-        alpha = np.arctan(abs(z / y))
+        # A LE point already at the base (the wingtip) has no streamline to trace
+        if x < 1:
+            h = -np.log(x) / self.n_steps
+            for order, x_i in enumerate(np.geomspace(x, 1, self.n_steps + 1)[1:], start=1):
+                k1 = self._dtheta_dlnx(theta)
+                k2 = self._dtheta_dlnx(theta + 0.5 * h * k1)
+                k3 = self._dtheta_dlnx(theta + 0.5 * h * k2)
+                k4 = self._dtheta_dlnx(theta + h * k3)
+                theta += h * (k1 + 2 * k2 + 2 * k3 + k4) / 6
 
-        max_steps = 100_000  # safety bound: prevents an infinite loop if a
-                              # streamline diverges and x never reaches 1
-        steps = 0
-
-        while x < 1:
-            steps += 1
-            if steps > max_steps:
-                print(f"Warning: streamline {streamline_id} did not converge "
-                      f"within {max_steps} steps (x={x:.4f}); truncating.")
-                break
-
-            r = np.sqrt(x ** 2 + y ** 2 + z ** 2)
-            # alpha = np.arctan(abs(z / y))
-            dt = 0.02
-
-            # Interpolate V_r and V_theta from tabulated data
-            V_r = np.interp(theta, self.TM_tabulation['Theta (radians)'], self.TM_tabulation['V_r'])
-            V_theta = np.interp(theta, self.TM_tabulation['Theta (radians)'], self.TM_tabulation['V_theta'])
-
-            # Update theta and r
-            d_theta = V_theta * dt / r
-            theta += d_theta
-            r += (V_r * dt)
-            w = r * np.sin(theta)
-
-            # Update coordinates
-            x = r * np.cos(theta)
-            y = -w * np.cos(alpha)
-            z = w * np.sin(alpha)
-
-            # Store points with streamline ID and order
-            streamline_points.append([x * self.ref_length,
-                                      y * self.ref_length,
-                                      z * self.ref_length, streamline_id, order])
-
-            order += 1
-
-            if np.isclose(theta, self.theta_c, rtol=0.01):
-                break
-
-        # Set last point x-coordinate to ref_length
-        streamline_points[-1][0] = self.ref_length
+                # The flow has no swirl, so the streamline stays in its meridional plane
+                w = x_i * np.tan(theta) / radius
+                streamline_points.append([x_i * L, y * w * L, z * w * L, streamline_id, order])
 
         # Append streamline points to global data
         self.streamline_data.extend(streamline_points)
