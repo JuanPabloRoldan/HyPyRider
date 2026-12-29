@@ -1,6 +1,6 @@
 # HyPyRider
 
-HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waveriders from the flow behind a conical shock and computes the flow on them. The goal is a waverider design optimizer.
+HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waveriders from the flow behind a conical shock and computes the flow on them. It can then search for the shape with the best lift-to-drag ratio, or any other objective, within limits you set.
 
 ## What it does
 
@@ -12,13 +12,14 @@ HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waverider
 | Pressure, lift and drag coefficients on a surface mesh | `lower_surface_pressure_solver` | Oblique shock at the leading edge |
 | Lower-surface flow at other Mach numbers and incidence (estimate) | `off_design_flow` | NASA SP-3004 cone tables, oblique shock |
 | Lift, drag with skin friction, volume and areas of the whole vehicle | `aerodynamics` | Momentum balance, flat-plate friction laws |
+| Shape optimization within limits (Nelder-Mead) | `optimizer` | CFD of a published Mach 4 waverider |
 | 1976 standard atmosphere to 86 km | `atmosphere` | The standard's own tables |
 | Trajectories, given or integrated | `trajectory` | Allen and Eggers, NACA TR-1381 |
 | Axisymmetric method of characteristics | `moc_solver`, `moc_mesh`, `point` | Regression values only |
 | Mach cone through the nose and wingtip | `mach_cone_vertex` | Its definition |
 | Velocity interpolation on a body-fitted grid | `metric_derivative_solver` | Its two methods agree |
 
-Not there yet: the optimizer, blunt leading edges, heating, and expansion upper surfaces. The upper surface is freestream-aligned.
+Not there yet: blunt leading edges, heating, and expansion upper surfaces. The upper surface is freestream-aligned.
 
 Coordinates: x points downstream along the cone axis from the cone vertex, and the lower surface faces -y. Angles are in radians unless a name ends in `_deg`.
 
@@ -32,7 +33,8 @@ cd HyPyRider
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[plot]"
-python examples/design_point.py
+python examples/design_point.py   # one shape
+python examples/optimize.py       # the best shape, about 10 seconds
 ```
 
 ```python
