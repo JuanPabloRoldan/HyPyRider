@@ -2,10 +2,10 @@ import numpy as np
 import pytest
 from stl import mesh
 
-from src.conical_flow_analyzer import ConicalFlowAnalyzer
-from src.isentropic_relations_solver import IsentropicRelationsSolver
-from src.lower_surface_pressure_solver import SurfaceMeshAnalyzer
-from src.oblique_shock_solver import ObliqueShockSolver
+from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
+from hypyrider.isentropic_relations_solver import IsentropicRelationsSolver
+from hypyrider.lower_surface_pressure_solver import SurfaceMeshAnalyzer
+from hypyrider.oblique_shock_solver import ObliqueShockSolver
 
 GAMMA, M1, THETA_S = 1.2, 10.0, np.radians(20)
 

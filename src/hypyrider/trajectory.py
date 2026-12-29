@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from scipy.integrate import solve_ivp
 
-from velocity_altitude_map import EARTH_RADIUS, G0, KELVIN_OFFSET, calculate_density, standard_atmosphere
+from hypyrider.atmosphere import EARTH_RADIUS, G0, KELVIN_OFFSET, calculate_density, standard_atmosphere
 
 
 def trajectory_from_table(t_s, altitude_m, V_m_s, alpha_deg=0.0):

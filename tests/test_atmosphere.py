@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from src.velocity_altitude_map import (
+from hypyrider.atmosphere import (
     calculate_density,
     calculate_dynamic_pressure,
     calculate_pressure,

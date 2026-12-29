@@ -1,11 +1,11 @@
 import numpy as np
 import pytest
 
-from src.moc_solver_pc import AxisymMoC
-from src.point import Point
+from hypyrider.moc_solver import AxisymMoC
+from hypyrider.point import Point
 
-# Wall/flow parameters matching axi-sym_MoC_solver.py's own __main__ example
-# (M_inf=7, gamma=1.2, at 30,000 m). q_max computed the same way MoC_Skeleton
+# Wall/flow parameters matching examples/moc_mesh.py
+# (M_inf=7, gamma=1.2, at 30,000 m). q_max computed the same way build_moc_mesh()
 # computes it, so these fixture points are self-consistent with a real mesh.
 GAMMA = 1.2
 Q_MAX = 2169.5234831639873
@@ -20,7 +20,7 @@ def solver():
 def test_solve_internal_point_matches_known_mesh_point(solver):
     """
     Regression test: PA/PB/expected-PC below were captured from an actual
-    run of MoC_Skeleton.MoC_Mesher() with the parameters above (points
+    run of the mesh builder with the parameters above (points
     mesh[9][5], mesh[10][4], mesh[10][5]). This locks in current behavior
     as a change-detector for solve_internal_point -- it is NOT an
     independent verification against Bowcutt's dissertation, which is
@@ -58,23 +58,14 @@ def test_solve_wall_point_succeeds_when_intersection_exists(solver):
     assert np.isfinite(PC.x) and np.isfinite(PC.r)
 
 
-def test_solve_wall_point_returns_none_past_wall_domain(solver, capsys):
+def test_solve_wall_point_returns_none_past_wall_domain(solver):
     """
-    Investigation finding: running the full 50x50 mesh from
-    axi-sym_MoC_solver.py's own example, solve_wall_point() first fails
-    (discriminant < 0, "no real intersection") at mesh row 18, where PB.x
-    = 11.27 -- about 20% beyond wall_params["x2"] = 9.39, the parabola's
-    defined z-extent. The intersection math itself checks out algebraically
-    (it is the standard line/parabola quadratic); the failure is a
-    consequence of the mesh outrunning the geometry it was given, not a
-    bug in the solve. This test locks in that observed behavior and checks
-    that the failure is now reported with a specific reason instead of a
-    bare "neg".
+    The mesh in examples/moc_mesh.py first misses the wall at row 18, where
+    PB.x = 11.27 is about 20% beyond wall_params["x2"] = 9.39. The mesh has
+    outrun the geometry it was given; the line/parabola quadratic is right.
     """
     PB = Point(x=11.274089564764987, r=1.806896382021175, theta=-0.4059541829010448,
                M=9.778682440734498, q=2064.2686118427255)
 
-    PC = solver.solve_wall_point(PB)
-
-    assert PC is None
-    assert "outside the wall's defined domain" in capsys.readouterr().out
+    with pytest.warns(UserWarning, match="does not meet the wall"):
+        assert solver.solve_wall_point(PB) is None

@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from src.trajectory import entry_trajectory, integrate_entry, trajectory_from_table
-from src.velocity_altitude_map import EARTH_RADIUS, G0, standard_atmosphere
+from hypyrider.atmosphere import EARTH_RADIUS, G0, standard_atmosphere
+from hypyrider.trajectory import entry_trajectory, integrate_entry, trajectory_from_table
 
 RHO0, BETA = 1.75, 1 / 6700.0  # exponential atmosphere, close to NACA TR-1381 Fig. 1
 

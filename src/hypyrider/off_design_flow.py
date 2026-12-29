@@ -28,10 +28,10 @@ import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.interpolate import PchipInterpolator
 
-from conical_flow_analyzer import ConicalFlowAnalyzer
-from isentropic_relations_solver import IsentropicRelationsSolver
-from oblique_shock_solver import ObliqueShockSolver
-from taylor_maccoll_solver import TaylorMaccollSolver
+from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
+from hypyrider.isentropic_relations_solver import IsentropicRelationsSolver
+from hypyrider.oblique_shock_solver import ObliqueShockSolver
+from hypyrider.taylor_maccoll_solver import TaylorMaccollSolver
 
 
 def _post_shock(M, gamma, theta_s):
