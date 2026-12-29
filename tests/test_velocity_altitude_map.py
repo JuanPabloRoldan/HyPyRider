@@ -9,34 +9,46 @@ from src.velocity_altitude_map import (
     standard_atmosphere,
 )
 
-# Geometric altitude (m), temperature (K), pressure (Pa) of the 1976 standard
-# atmosphere, as printed in https://www.pdas.com/atmosTable1SI.html
-PUBLISHED = [
+# U.S. Standard Atmosphere, 1976 (NASA-TM-X-74335), Table I, read from the
+# printed table: geopotential altitude (m), T_M (K), P (mb).
+TABLE_I = [
+    (38000, 245.450, 3.6545),
+    (47000, 270.650, 1.1090),
+    (51000, 270.650, 6.6938e-1),
+    (60000, 245.450, 2.0314e-1),
+    (71000, 214.650, 3.9564e-2),
+    (80000, 196.650, 8.8627e-3),
+]
+
+# Below that: geometric altitude (m), T (K), P (Pa) of the same atmosphere, as
+# printed in https://www.pdas.com/atmosTable1SI.html
+LOW_ALTITUDE = [
     (0, 288.1, 1.013e5),
     (10000, 223.3, 2.650e4),
     (20000, 216.6, 5.529e3),
     (30000, 226.5, 1.197e3),
-    (40000, 250.4, 2.871e2),
-    (50000, 270.6, 7.977e1),
-    (60000, 247.0, 2.196e1),
-    (70000, 219.6, 5.220e0),
-    (80000, 198.6, 1.052e0),
 ]
 
 
-@pytest.mark.parametrize("altitude, T, p", PUBLISHED)
-def test_matches_published_1976_table(altitude, T, p):
-    T_calc, p_calc = standard_atmosphere(altitude)
-    assert np.isclose(T_calc, T, rtol=0, atol=0.1)  # table is cut to 0.1 K
-    assert np.isclose(p_calc, p, rtol=6e-4)         # and to 4 digits
+@pytest.mark.parametrize("H, T, P_mb", TABLE_I)
+def test_matches_1976_standard(H, T, P_mb):
+    T_calc, P_calc = standard_atmosphere(6356766 * H / (6356766 - H))
+    assert np.isclose(T_calc, T, rtol=0, atol=1e-3)
+    assert np.isclose(P_calc / 100, P_mb, rtol=1e-4)  # printed to 5 digits
 
 
-def test_matches_nasa_sp398_at_71_km_geopotential():
-    # NASA SP-398, Table 1: T = 214.650 K, P = 3.956420e-2 mbar at 71 km
-    # geopotential, which is 6356.766 * 71 / (6356.766 - 71) km geometric.
-    T, p = standard_atmosphere(6356766 * 71000 / (6356766 - 71000))
-    assert np.isclose(T, 214.650, rtol=0, atol=1e-6)
-    assert np.isclose(p, 3.956420, rtol=1e-6)
+def test_matches_1976_standard_at_86_km_geometric():
+    # Same table, geometric-altitude part: T_M = 186.95 K, P = 3.7338e-3 mb
+    T, P = standard_atmosphere(86000)
+    assert np.isclose(T, 186.95, rtol=0, atol=0.01)
+    assert np.isclose(P / 100, 3.7338e-3, rtol=1e-4)
+
+
+@pytest.mark.parametrize("altitude, T, P", LOW_ALTITUDE)
+def test_matches_low_altitude_table(altitude, T, P):
+    T_calc, P_calc = standard_atmosphere(altitude)
+    assert np.isclose(T_calc, T, rtol=0, atol=0.1)  # this table is cut to 0.1 K
+    assert np.isclose(P_calc, P, rtol=6e-4)         # and to 4 digits
 
 
 def test_altitude_above_model_range_is_rejected():
