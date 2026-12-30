@@ -95,6 +95,33 @@ def stagnation_pressure_coefficient(M, gamma=1.4):
     return (ratio - 1) / (0.5 * gamma * M**2)
 
 
+def cylinder_pressure(phi, floor):
+    """
+    Pressure around a cylinder in supersonic crossflow, over that on its stagnation line.
+
+    Modified Newtonian pressure plus a term fitted to numerical solutions of the
+    Euler equations at crossflow Mach numbers of 2 to 10 (largest error 0.018).
+    Newtonian pressure alone is too low beyond 40 deg.
+
+    Parameters
+    ----------
+    phi : array of float
+        Angle in radians from the stagnation line. The shadow side, beyond 90 deg, gets the value at 90 deg.
+    floor : array of float
+        Freestream pressure over stagnation-line pressure.
+
+    Returns
+    -------
+    The pressure ratio and how fast it falls with phi (per radian).
+    """
+    phi = np.clip(phi, 0, 0.5 * np.pi)
+    sin, cos = np.sin(phi), np.cos(phi)
+    low_mach = np.minimum(floor, 0.18)  # the value at Mach 2
+    a, b = 0.089 - 0.627 * low_mach, 0.046 + 1.118 * low_mach
+    ratio = floor + (1 - floor) * (cos**2 + sin**4 * (a + b * cos))
+    return ratio, (1 - floor) * sin * (2 * cos - 4 * sin**2 * cos * (a + b * cos) + b * sin**4)
+
+
 def _edge_force(edge, condition):
     """Pressure force vector, over q, on a blunt leading edge."""
     area, _, _ = _cells(edge)
@@ -102,8 +129,10 @@ def _edge_force(edge, condition):
     along = np.diff(edge, axis=0)
     along = 0.5 * (along[:, :-1] + along[:, 1:])
     cos_sweep = np.sqrt(1 - (along[..., 0] / np.linalg.norm(along, axis=-1))**2)
-    facing = np.maximum(-area[..., 0] / np.linalg.norm(area, axis=-1), 0)
-    Cp = stagnation_pressure_coefficient(condition.M * cos_sweep, condition.gamma) * facing**2
+    phi = np.arccos(np.clip(-area[..., 0] / np.linalg.norm(area, axis=-1) / cos_sweep, 0, 1))
+    M_normal, half_gamma = condition.M * cos_sweep, 0.5 * condition.gamma
+    stagnation = 1 + half_gamma * M_normal**2 * stagnation_pressure_coefficient(M_normal, condition.gamma)
+    Cp = (stagnation * cylinder_pressure(phi, 1 / stagnation)[0] - 1) / (half_gamma * condition.M**2)
     return -np.sum(Cp[..., None] * area, axis=(0, 1))
 
 

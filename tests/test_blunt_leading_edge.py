@@ -1,7 +1,14 @@
 import numpy as np
 import pytest
 
-from hypyrider.aerodynamics import FlightCondition, _edge_force, analyze, stagnation_pressure_coefficient
+from hypyrider import aerodynamics
+from hypyrider.aerodynamics import (
+    FlightCondition,
+    _edge_force,
+    analyze,
+    cylinder_pressure,
+    stagnation_pressure_coefficient,
+)
 from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.leading_edge import leading_edge_from_planform
 from hypyrider.optimizer import optimize_waverider
@@ -73,8 +80,10 @@ def cylinder(sweep, wedge, radius=0.1, length=1.0, n_arc=400):
 
 
 @pytest.mark.parametrize("sweep_deg, wedge_deg", [(0, 0), (60, 15), (75, 25)])
-def test_edge_force_matches_the_closed_form(sweep_deg, wedge_deg):
-    """Integrals of modified Newtonian pressure, NASA CR-189586, Eqs. (12), (13) and (18)."""
+def test_edge_force_matches_the_closed_form(sweep_deg, wedge_deg, monkeypatch):
+    """With modified Newtonian pressure, the integrals of NASA CR-189586, Eqs. (12), (13) and (18)."""
+    monkeypatch.setattr(aerodynamics, "cylinder_pressure",
+                        lambda phi, floor: (floor + (1 - floor) * np.cos(phi)**2, None))
     sweep, wedge, radius = np.radians(sweep_deg), np.radians(wedge_deg), 0.1
     Cp = stagnation_pressure_coefficient(M * np.cos(sweep))
     force = _edge_force(cylinder(sweep, wedge, radius), CONDITION)
@@ -84,20 +93,43 @@ def test_edge_force_matches_the_closed_form(sweep_deg, wedge_deg):
     assert np.isclose(force[1], lift, atol=1e-4 * drag)
 
 
+def stagnation_floor(M_normal):
+    return 1 / (1 + 0.7 * M_normal**2 * stagnation_pressure_coefficient(M_normal))
+
+
+@pytest.mark.parametrize("M_normal, measured", [
+    (3.94, (6.54, 6.18, 5.17, 3.80, 2.48, 1.43, 0.75)),
+    (3.90 * np.cos(np.radians(30)), (5.05, 4.77, 3.97, 2.80, 1.85, 1.08, 0.60)),
+])
+def test_against_measured_pressure_around_a_cylinder(M_normal, measured):
+    """
+    NACA RM A55H31, Table II (sweep 0 and 30 deg), every 15 deg. Newtonian
+    pressure is up to 0.11 low. The unswept data stay up to 0.036 above ours;
+    so do they above our Euler solution, at this low Reynolds number.
+    """
+    ratio, _ = cylinder_pressure(np.radians(np.arange(0, 91, 15)), stagnation_floor(M_normal))
+    assert np.allclose(ratio, np.array(measured) / measured[0], atol=0.037)
+
+
+def test_slope_of_the_pressure():
+    phi = np.linspace(0.1, 1.5, 15)
+    for floor in (0.005, 0.1, 0.4):
+        ahead, behind = (cylinder_pressure(phi + step, floor)[0] for step in (1e-5, -1e-5))
+        assert np.allclose(cylinder_pressure(phi, floor)[1], (behind - ahead) / 2e-5, atol=1e-6)
+
+
 def test_against_measured_cylinders():
     """
     Penland, NACA TN 3861: stagnation pressure coefficient of 1.81 normal to a
     Mach 6.86 flow (text), and pressure drag coefficients read from Fig. 17,
-    which are nearly the same at a cross-flow Mach number of 3.45. They include
-    the small drag of the rear half, which a leading edge does not have. Ours
-    come out 4 and 6% lower.
+    which are nearly the same at a cross-flow Mach number of 3.45.
     """
     assert np.isclose(stagnation_pressure_coefficient(6.86), 1.81, rtol=0.01)
     for sweep, measured in ((0, 1.26), (np.radians(90 - 30.2), 1.26)):
         flow = FlightCondition(6.86, 1000.0, 200.0)
         force = _edge_force(cylinder(sweep, 0, radius=0.5), flow)
         normal_force = force[0] / np.cos(sweep)  # and per unit of cross-flow dynamic pressure:
-        assert np.isclose(normal_force / np.cos(sweep)**2, measured, rtol=0.07)
+        assert np.isclose(normal_force / np.cos(sweep)**2, measured, rtol=0.035)
 
 
 def test_optimizer_with_a_blunt_edge():

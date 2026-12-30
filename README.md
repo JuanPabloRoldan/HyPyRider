@@ -46,7 +46,7 @@ What limits the gain from an expansion surface:
 
 An expansion surface makes the vehicle thin, so limit `thickness` or `volume` too.
 
-A real leading edge needs a radius: pass `edge_radius` (metres) to `optimize_waverider`, or call `blunt_leading_edge` on a surface. Its drag comes out about 5% below measured cylinders. The edge is assumed not to disturb the rest of the lower surface, so keep the radius much smaller than the vehicle is thick.
+A real leading edge needs a radius: pass `edge_radius` (metres) to `optimize_waverider`, or call `blunt_leading_edge` on a surface. Its drag is within 3.5% of measured cylinders. The edge is assumed not to disturb the rest of the lower surface, so keep the radius much smaller than the vehicle is thick.
 
 `heating(surface, condition)` returns one row per cell with a film coefficient and a recovery enthalpy, so a heat-shield code can apply its own wall temperature: `q = CH0 (h_r - h_w)`. Against measurements:
 
@@ -56,11 +56,13 @@ A real leading edge needs a radius: pass `edge_radius` (metres) to `optimize_wav
 | Surfaces | Turbulent | 0 to 13% low (flight, assumed 700 K wall) |
 | Edge stagnation line | Laminar | -11 to +17% |
 | Edge stagnation line | Turbulent | 0 to 18% high |
-| 60 degrees around the edge | Both | Up to 27% low |
+| Sides of the edge, to 60 degrees around | Laminar | -20 to +13% |
+| Sides of the edge, to 60 degrees around | Turbulent | Up to 23% high |
+| Windward side of a cone, 5 to 20 degrees incidence | Laminar | -7 to +9% |
 
-One wind-tunnel set at low density is left out of the table: ours is 16 to 40% above it. The nose row is a sphere, an upper limit. The gas is perfect, and the drop in heating from edge bluntness and the extra heating near a transition front are left out. Transition on the surfaces is an input (`transition_reynolds`).
+One wind-tunnel set at low density is left out of the table: ours is 16 to 40% above it at zero incidence and 10 to 16% at incidence (its report, NASA TN D-5450, notes the drop and has no reason for it). The nose row is a sphere, an upper limit. The gas is perfect, and the drop in heating from edge bluntness and the extra heating near a transition front are left out. Transition on the surfaces is an input (`transition_reynolds`).
 
-`export_case(folder, surface, M_design, trajectory)` writes that heating along a trajectory for a heat-shield code, with these limits in the `notes` of `case.json`. The format and its validator are in `interface/`. Check a folder with `python interface/aerotherm.py check FOLDER`. Heating away from the design point is an estimate: on the windward side of a cone it is up to 18% low at 10 to 15 degrees incidence.
+`export_case(folder, surface, M_design, trajectory)` writes that heating along a trajectory for a heat-shield code, with these limits in the `notes` of `case.json`. The format and its validator are in `interface/`. Check a folder with `python interface/aerotherm.py check FOLDER`. Heating of a waverider away from its design point is an estimate; only cones have been compared with measurements there.
 
 An expansion upper surface keeps its design-point expansion angle at other Mach numbers and at incidence (`off_design_upper_conditions`). Against the method of characteristics on the same wall, designed for Mach 8 and flown at Mach 4 to 12, the suction is 3% low to 11% high. At incidence it is exact only for a planar expansion.
 

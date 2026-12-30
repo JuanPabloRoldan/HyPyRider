@@ -13,7 +13,7 @@ from hypyrider.aerotherm_export import design_point_trajectory, export_case, hea
 from hypyrider.atmosphere import R_AIR
 from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
-from hypyrider.heating import heating, surface_heating
+from hypyrider.heating import crossflow_spread, heating, surface_heating
 from hypyrider.leading_edge import leading_edge_from_planform
 from hypyrider.oblique_shock_solver import ObliqueShockSolver
 from hypyrider.off_design_flow import OffDesignFlow, flat_upper_surface
@@ -71,25 +71,39 @@ def test_off_design_heating_returns_the_design_point(surface):
         heating(surface, condition, alpha_deg=1.0)
 
 
-@pytest.mark.parametrize("alpha, ratio, low, high", [
-    (5, (0.178, 0.162, 0.157, 0.134, 0.126), 0.90, 1.02),
-    (10, (0.249, 0.226, 0.204, 0.186, 0.170), 0.80, 0.90),
-    (15, (0.299, 0.272, 0.241, 0.221, 0.197), 0.80, 0.90),
-])
-def test_cone_at_incidence(alpha, ratio, low, high):
+# NASA TN D-5450, Table I: total pressure (psia), incidence, angle from the windward side, and heating
+CONE_AT_INCIDENCE = [
+    (1200, 5, 0, (0.178, 0.162, 0.157, 0.134, 0.126)),
+    (1200, 10, 0, (0.249, 0.226, 0.204, 0.186, 0.170)),
+    (1200, 10, 30, (0.226, 0.201, 0.184, 0.169, 0.155)),
+    (1200, 10, 60, (0.186, 0.169, 0.142, 0.138, 0.124)),
+    (1200, 20, 0, (0.344, 0.326, 0.282, 0.260, 0.234)),
+    (1200, 20, 30, (0.319, 0.286, 0.255, 0.233, 0.215)),
+    (1800, 15, 0, (0.314, 0.285, 0.254, 0.228, 0.206)),
+]
+
+
+@pytest.mark.parametrize("p_total, alpha, around, ratio", CONE_AT_INCIDENCE)
+def test_cone_at_incidence(p_total, alpha, around, ratio):
     """
-    NASA TN D-5450, Table I(b): windward side of a 15 deg cone at Mach 10.6.
-    Crossflow thins the boundary layer there and is left out, so we are low.
+    15 deg cone at Mach 10.6, laminar. The pressure there is a tangent cone and
+    the crossflow comes from crossflow_spread(). Heating is tabulated over that of a sphere.
     """
-    M, T, half_angle = 10.6, 2000 / 1.8 / (1 + 0.2 * 10.6**2), np.radians(15)
-    condition = FlightCondition(M, 1200 * 6894.76 / (1 + 0.2 * M**2)**3.5, T, T_wall=530 / 1.8,
+    M, T, half_angle, phi = 10.6, 2000 / 1.8 / (1 + 0.2 * 10.6**2), np.radians(15), np.radians(around)
+    condition = FlightCondition(M, p_total * 6894.76 / (1 + 0.2 * M**2)**3.5, T, T_wall=530 / 1.8,
                                 transition_reynolds=np.inf)
     flow = OffDesignFlow(M, 1.4, ConicalFlowAnalyzer(M, 1.4).shock_angle(half_angle))
-    edge = flow.edge_conditions([[np.cos(half_angle), -np.sin(half_angle), 0]], M, alpha)
+    point = [[np.cos(half_angle), -np.sin(half_angle) * np.cos(phi), np.sin(half_angle) * np.sin(phi)]]
+    edge = flow.edge_conditions(point, M, alpha)
+    driver = flow.crossflow_curvature(point, M, alpha) / (1.4 * edge["Mach"]**2)
     for x, measured in zip((0.207, 0.250, 0.293, 0.380, 0.466), ratio):
-        s = np.linspace(0, x * 6 * 0.0254 / np.sin(half_angle), 300)
-        CH0, h_r, _ = surface_heating(s, s, edge["p_ratio"] * condition.p, edge["T_ratio"] * T, edge["Mach"], condition)
-        assert low < flux(CH0[-1], h_r[-1], condition.T_wall) / (measured * 19.0 * BTU_FT2_S) < high
+        end = x * 6 * 0.0254 / np.sin(half_angle)
+        s = np.concatenate([[1e-5 * end], np.linspace(0.003, 1, 300) * end])
+        spacing = s * crossflow_spread(s * np.sin(half_angle), s, np.full(300, driver[0]))
+        CH0, h_r, _ = surface_heating(s, spacing, edge["p_ratio"] * condition.p, edge["T_ratio"] * T, edge["Mach"],
+                                      condition)
+        sphere = {1200: 19.0, 1800: 22.9}[p_total] * BTU_FT2_S
+        assert np.isclose(flux(CH0[-1], h_r[-1], condition.T_wall), measured * sphere, rtol=0.09)
 
 
 # The exported folder
@@ -101,7 +115,7 @@ def test_design_point_case_passes_the_check(surface, tmp_path):
     assert set(stations["region"]) == {"lower", "upper", "leading_edge"}
     assert "nose" in set(stations["station_id"])
     case = json.loads((folder / "case.json").read_text())
-    for warning in ("UPPER LIMIT", "27% low", "ESTIMATED", "perfect gas"):
+    for warning in ("UPPER LIMIT", "20%", "ESTIMATED", "perfect gas"):
         assert warning.lower() in case["notes"].lower()
 
 
