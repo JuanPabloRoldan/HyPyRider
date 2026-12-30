@@ -1,14 +1,12 @@
 import numpy as np
 import pytest
 
-from src.metric_derivative_solver import compute_metric_values, metric_derivative_solver
+from hypyrider.metric_derivative_solver import compute_metric_values, metric_derivative_solver
 
 
 def _build_simple_grid():
     """
-    Small, mildly-warped grid with a smooth synthetic velocity field,
-    matching the shape/conventions used in this module's own __main__
-    example.
+    Small, mildly-warped grid with a smooth synthetic velocity field.
     """
     np.random.seed(0)
     eta_grid = np.linspace(0, 1, 8)

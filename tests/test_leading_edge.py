@@ -1,11 +1,11 @@
 import numpy as np
 
-from src.process_LE_points import extract_points_from_file
+from hypyrider.leading_edge import leading_edge_from_planform, read_leading_edge
 
 
-def test_extract_points_from_file(tmp_path):
+def test_read_leading_edge(tmp_path):
     """
-    extract_points_from_file() skips a fixed 6-line header, reads a point
+    read_leading_edge() skips a fixed 6-line header, reads a point
     count, then parses exactly that many whitespace-delimited x/y/z rows
     (ignoring any extra columns or trailing rows beyond the stated count).
     """
@@ -25,10 +25,14 @@ def test_extract_points_from_file(tmp_path):
     ]
     file_path.write_text("".join(lines))
 
-    df = extract_points_from_file(str(file_path))
+    points = read_leading_edge(str(file_path))
 
-    assert list(df.columns) == ["X", "Y", "Z"]
-    assert len(df) == 3
-    assert np.allclose(df["X"], [1.0, 4.0, 7.0])
-    assert np.allclose(df["Y"], [2.0, 5.0, 8.0])
-    assert np.allclose(df["Z"], [3.0, 6.0, 9.0])
+    assert np.array_equal(points, [[1, 2, 3], [4, 5, 6], [7, 8, 9]])
+
+
+def test_planform_is_carried_onto_the_shock_cone():
+    theta_s = np.radians(20)
+    y, z = [-1.0, -1.2, -1.6], [0.0, 1.0, 3.0]
+    leading_edge = leading_edge_from_planform(y, z, theta_s)
+    assert np.array_equal(leading_edge[:, 1:], np.column_stack([y, z]))
+    assert np.allclose(np.hypot(y, z), leading_edge[:, 0] * np.tan(theta_s))

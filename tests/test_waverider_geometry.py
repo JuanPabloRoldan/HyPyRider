@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
 
-from src.lower_surface_pressure_solver import SurfaceMeshAnalyzer
-from src.waverider_geometry import build_lower_surface, leading_edge_from_planform
+from hypyrider.leading_edge import leading_edge_from_planform, read_leading_edge
+from hypyrider.lower_surface_pressure_solver import SurfaceMeshAnalyzer
+from hypyrider.waverider_geometry import build_lower_surface
 
 
 def planform(n):
@@ -24,13 +25,52 @@ def ray_angle(points):
     return np.arctan2(np.hypot(points[..., 1], points[..., 2]), points[..., 0])
 
 
-@pytest.mark.parametrize("M1, gamma, theta_s_deg", [(10, 1.2, 20), (6, 1.4, 15), (20, 1.4, 12)])
-def test_every_point_satisfies_exact_stream_function(M1, gamma, theta_s_deg):
-    """r^2 rho V_theta sin(theta) is constant along a streamline (see test_streamline_integrator)."""
-    s = surface(M1, gamma, theta_s_deg, n_steps=50)
+def stream_function_error(s):
+    """
+    Worst relative error in r along any streamline, against the exact result.
+
+    Continuity in conical flow, 2 rho V_r sin(t) + d(rho V_theta sin(t))/dt = 0,
+    makes r^2 rho V_theta sin(t) constant on a streamline. It involves the
+    density, which the tracer never uses, so this is an independent check.
+    """
     theta = ray_angle(s.grid)
     psi = np.sum(s.grid**2, axis=-1) * interp(s, theta, "rho/rho0") * interp(s, theta, "V_theta") * np.sin(theta)
-    assert np.allclose(np.sqrt(psi / psi[:, :1]), 1, rtol=0, atol=1e-5)
+    return np.abs(np.sqrt(psi / psi[:, :1]) - 1).max()
+
+
+@pytest.mark.parametrize("M1, gamma, theta_s_deg", [(10, 1.2, 20), (6, 1.4, 15), (20, 1.4, 12)])
+def test_every_point_satisfies_exact_stream_function(M1, gamma, theta_s_deg):
+    assert stream_function_error(surface(M1, gamma, theta_s_deg, n_steps=50)) < 1e-5
+
+
+def test_tracing_error_falls_at_fourth_order():
+    coarse, fine = (stream_function_error(surface(n_steps=n)) for n in (8, 16))
+    assert coarse / fine > 2**3.5
+
+
+def test_streamlines_run_evenly_to_the_base():
+    """A last point moved onto the base would break the even spacing in ln(x)."""
+    leading_edge = read_leading_edge("data/leading_edge_m10_20deg.nmb")
+    grid = build_lower_surface(10, 1.2, np.radians(20), leading_edge).grid
+    assert np.allclose(grid[:, 0], leading_edge)
+    assert np.all(grid[:, -1, 0] == leading_edge[:, 0].max())
+    steps = np.diff(np.log(grid[:-1, :, 0]), axis=1)
+    assert np.allclose(steps, steps[:, :1], rtol=1e-6)
+    assert np.all(np.diff(np.hypot(grid[:-1, :, 1], grid[:-1, :, 2]), axis=1) > 0)
+
+
+def test_leading_edge_off_the_shock_is_rejected():
+    with pytest.raises(ValueError):
+        build_lower_surface(10, 1.2, np.radians(20), [[0.5, -0.1, 0], [1, -0.1, 0.3]])
+
+
+def test_streamline_file(tmp_path):
+    s = surface(n=3, n_steps=4)
+    s.write_streamlines(tmp_path / "s.dat")
+    lines = (tmp_path / "s.dat").read_text().split("\n")
+    # 2 streamlines of 5 points (the wingtip has none), then 2 joins at each end
+    assert [int(n) for n in lines if n and "\t" not in n] == [5, 5, 2, 2, 2, 2]
+    assert np.allclose([float(v) for v in lines[5].split()], s.grid[0, -1])
 
 
 def flow_through_panels(s):

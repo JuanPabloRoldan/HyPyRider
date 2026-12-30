@@ -1,6 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hypyrider"
+version = "0.1.0"
+description = "Design and analysis of cone-derived hypersonic waveriders"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["numpy", "pandas", "scipy", "numpy-stl"]
+
+[project.optional-dependencies]
+plot = ["matplotlib", "pyvista"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
 [tool.ruff]
 line-length = 120
-target-version = "py311"
 
 [tool.ruff.lint]
 select = [

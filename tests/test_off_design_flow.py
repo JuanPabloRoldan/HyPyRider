@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from src.oblique_shock_solver import ObliqueShockSolver
-from src.off_design_flow import OffDesignFlow, cone_curve, wedge_curves
+from hypyrider.oblique_shock_solver import ObliqueShockSolver
+from hypyrider.off_design_flow import OffDesignFlow, cone_curve, wedge_curves
 
 THETA_S = np.radians(20)
 

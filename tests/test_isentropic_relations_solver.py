@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from src.isentropic_relations_solver import IsentropicRelationsSolver
+from hypyrider.isentropic_relations_solver import IsentropicRelationsSolver
 
 
 # Fixture to initialize the solver instance
@@ -34,5 +34,3 @@ def test_isentropic_relation(solver):
     assert np.isclose(Static_Pressure_Ratio, expected_Static_Pressure_Ratio, atol=1e-3)
     assert np.isclose(Static_Temperature_Ratio, expected_Static_Temperature_Ratio, atol=1e-3)
     assert np.isclose(Static_Density_Ratio, expected_Static_Density_Ratio, atol=1e-3)
-
-

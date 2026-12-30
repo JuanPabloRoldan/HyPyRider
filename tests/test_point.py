@@ -1,6 +1,6 @@
 import numpy as np
 
-from src.point import Point
+from hypyrider.point import Point
 
 
 def test_point_stores_fields_and_computes_mach_angle():
