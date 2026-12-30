@@ -12,13 +12,14 @@ HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waverider
 | Pressure, lift and drag coefficients on a surface mesh | `lower_surface_pressure_solver` | Oblique shock at the leading edge |
 | Lower-surface flow at other Mach numbers and incidence (estimate) | `off_design_flow` | NASA SP-3004 cone tables, oblique shock |
 | Lift, drag with skin friction, volume and areas of the whole vehicle | `aerodynamics` | Momentum balance, flat-plate friction laws |
+| Upper surface shaped by an expansion, as an option | `upper_surface` | Parabolic boattail of NACA TN 2972, Prandtl-Meyer flow, mass and momentum balance |
 | Blunt leading edge of a given radius: shape, lift and drag | `blunt_leading_edge`, `aerodynamics` | Closed-form cylinder forces, cylinder tests at Mach 6.86 (NACA TN 3861), blunt waveriders from a NASA design code |
 | Heating of the surfaces, the blunt edge and the nose: film coefficient and recovery enthalpy | `heating` | Cone tests at Mach 10.6, the Reentry F flight at Mach 20, swept-cylinder tests at Mach 4 and 8, exact boundary-layer solutions (NACA Report 1379), a NASA waverider design code |
 | Heating along a trajectory, written as a folder for a heat-shield code | `aerotherm_export` | The interface validator, and a cone at up to 15 degrees incidence (NASA TN D-5450) |
 | Shape optimization within limits (Nelder-Mead) | `optimizer` | CFD of a published Mach 4 waverider, two NASA design codes at Mach 5 to 25, and a global search |
 | 1976 standard atmosphere to 86 km | `atmosphere` | The standard's own tables |
 | Trajectories, given or integrated | `trajectory` | Allen and Eggers, NACA TR-1381 |
-| Axisymmetric method of characteristics | `moc_solver`, `moc_mesh`, `point` | Regression values only |
+| Axisymmetric method of characteristics | `moc_solver`, `moc_mesh`, `point` | Exact conical flow, then the checks of `upper_surface` |
 | Mach cone through the nose and wingtip | `mach_cone_vertex` | Its definition |
 | Busemann inlet: wall and flow between two Mach numbers (inviscid, standalone) | `busemann_inlet` | NASA flowfield tables, published recoveries, conservation laws, a separate Euler solution |
 | Inlet starting limits, and friction losses in a Busemann inlet (turbulent, estimate) | `inlet_performance` | NACA wind-tunnel starting data, one published Mach 8 Navier-Stokes solution |
@@ -26,6 +27,24 @@ HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waverider
 | Velocity interpolation on a body-fitted grid | `metric_derivative_solver` | Its two methods agree |
 
 Limit the size when you optimize. Lift-to-drag ratio alone barely depends on span, so without limits, shapes of very different span come out within 2% of each other (checked at Mach 8).
+
+The upper surface is freestream-aligned unless you ask for an expansion surface with `optimize_waverider(..., expansion=True)` or `add_expansion_surface()`. For a 10 m vehicle at Mach 8 and 30 km (7 degree cone, turbulent, span at most 0.8 lengths), the optimizer finds:
+
+| Limit | L/D, freestream-aligned | L/D, expansion |
+| --- | --- | --- |
+| Volume at least 20 m³ | 6.03 | 6.59 |
+| Volumetric efficiency at least 0.15 | 5.95 | 6.51 |
+| Volumetric efficiency at least 0.20 | 5.26 | no gain found |
+
+These have the base at freestream pressure, the usual convention for comparing shapes. For a realistic base, pass `base_pressure_ratio=0.3` to `FlightCondition`. That is the estimate Cp = -1/M², within about 20% of X-15 flight data at Mach 4 and 5 (NASA TN D-6348) and Mach 6 tunnel data (NASA TN D-2761). `CD_base` reports the drag. L/D then falls to about 4.8 for the freestream-aligned shapes and 5.6 for the expansion shapes.
+
+What limits the gain from an expansion surface:
+
+- **Boundary layer.** The flow is inviscid with flat-plate friction on top. A thick boundary layer weakens the expansion: on short boattails with thick turbulent boundary layers at Mach 6, NASA TN D-2761 measured only about half of the inviscid suction (read from its Fig. 9). That is a severe case for a long vehicle, whose boundary layer is thinner relative to its length. With half the suction, the gains of 9% above fall to 3 to 5%. Resolving this needs viscous CFD.
+- **Separation.** In the same report the flow left a two-dimensional surface descending at more than 12 degrees, at Mach 6. Separation is not modelled. `upper_angle` in the results is the steepest descent, and `limits={"upper_angle": (None, 12)}` keeps the optimizer below it. The shapes above reach 4 to 8 degrees.
+- **No whole-vehicle test.** We found no published waverider with an expansion upper surface and force data. The two flow fields are checked separately.
+
+An expansion surface makes the vehicle thin, so limit `thickness` or `volume` too.
 
 A real leading edge needs a radius: pass `edge_radius` (metres) to `optimize_waverider`, or call `blunt_leading_edge` on a surface. Its drag is within 3.5% of measured cylinders. The edge is assumed not to disturb the rest of the lower surface, so keep the radius much smaller than the vehicle is thick.
 
@@ -45,7 +64,9 @@ One wind-tunnel set at low density is left out of the table: ours is 16 to 40% a
 
 `export_case(folder, surface, M_design, trajectory)` writes that heating along a trajectory for a heat-shield code, with these limits in the `notes` of `case.json`. The format and its validator are in `interface/`. Check a folder with `python interface/aerotherm.py check FOLDER`. Heating of a waverider away from its design point is an estimate; only cones have been compared with measurements there.
 
-Not there yet: expansion upper surfaces. The upper surface is freestream-aligned.
+An expansion upper surface keeps its design-point expansion angle at other Mach numbers and at incidence (`off_design_upper_conditions`). Against the method of characteristics on the same wall, designed for Mach 8 and flown at Mach 4 to 12, the suction is 3% low to 11% high. At incidence it is exact only for a planar expansion.
+
+Not there yet: lift and drag away from the design point.
 
 Coordinates: x points downstream along the cone axis from the cone vertex, and the lower surface faces -y. Angles are in radians unless a name ends in `_deg`.
 
@@ -61,6 +82,7 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[plot]"
 python examples/design_point.py   # one shape
 python examples/optimize.py       # the best shape, about 10 seconds
+python examples/optimize.py outputs expansion   # with an expansion upper surface, about 2 minutes
 python examples/export_heating.py # heating for a heat-shield code, about 30 seconds
 ```
 

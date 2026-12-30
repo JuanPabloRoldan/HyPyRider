@@ -101,17 +101,64 @@ def trace_streamlines(flow_table, leading_edge, n_steps=50):
     return follow_streamlines(flow_table, leading_edge, x.max(), n_steps)
 
 
+def _triangulate(sheets, both_sides):
+    """Triangles of (grid, axis, sign) sheets, whose outward normals have that sign along that axis."""
+    size = np.ptp(sheets[0][0][..., 0])
+    triangles = []
+    for grid, axis, sign in sheets:
+        a, b, c, d = grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:], grid[1:, :-1]
+        tri = np.concatenate([np.stack(t, axis=2).reshape(-1, 3, 3) for t in ((a, b, c), (a, c, d))])
+        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        flip = normals[:, axis] * sign < 0
+        tri[flip] = tri[flip][:, ::-1]
+        # The wingtip streamline of a sharp surface is a single point, and a
+        # leading edge may repeat a point, so some cells collapse.
+        triangles.append(tri[np.linalg.norm(normals, axis=1) > 1e-12 * size**2])
+    tri = np.concatenate(triangles)
+    return np.concatenate([tri, (tri * [1, 1, -1])[:, ::-1]]) if both_sides else tri
+
+
+def _write_stl(path, tri):
+    stl = mesh.Mesh(np.zeros(len(tri), dtype=mesh.Mesh.dtype))
+    stl.vectors[:] = tri
+    stl.save(str(path))
+
+
+@dataclass
+class UpperSurface:
+    """
+    An upper surface shaped by an expansion, from hypyrider.upper_surface.
+
+    grid[i, j] is point j along the streamline from point i of
+    LowerSurface.upper_edge. M is the Mach number there, and spacing is the
+    distance between neighbouring streamlines, to any scale.
+    """
+    grid: np.ndarray
+    M: np.ndarray
+    spacing: np.ndarray
+
+    def triangles(self, both_sides=False):
+        """(n, 3, 3) array of triangles with outward (+y) normals; empty ones are left out."""
+        return _triangulate([(self.grid, 1, 1)], both_sides)
+
+    def write_stl(self, path, both_sides=False):
+        """Writes a binary STL, which stores no length unit and only single precision."""
+        _write_stl(path, self.triangles(both_sides))
+
+
 @dataclass
 class LowerSurface:
     """
     grid[i, j] is point j along the streamline from leading-edge point i. With
     a blunt leading edge, edge[i, k] is point k around the edge, from the lower
-    surface to the upper surface. A sharp surface has no edge.
+    surface to the upper surface. A sharp surface has no edge. Without an upper
+    surface, the vehicle has a freestream-aligned one.
     """
     grid: np.ndarray
     flow_table: pd.DataFrame  # Taylor-Maccoll solution from cone to shock
     edge: np.ndarray | None = None
     edge_radius: np.ndarray | None = None  # one value per row of edge
+    upper: UpperSurface | None = None
 
     @property
     def upper_edge(self):
@@ -123,34 +170,11 @@ class LowerSurface:
         (n, 3, 3) array of triangles with outward normals: the lower surface,
         then the blunt edge if there is one. Empty triangles are left out.
         """
-        def split(a, b, c, d):
-            tri = np.concatenate([np.stack(t, axis=2).reshape(-1, 3, 3) for t in ((a, b, c), (a, c, d))])
-            return tri, np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-
-        grid, edge = self.grid, self.edge
-        tri, normals = split(grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:], grid[1:, :-1])
-        flip = normals[:, 1] > 0
-        if edge is not None:
-            edge_tri, edge_normals = split(edge[:-1, :-1], edge[:-1, 1:], edge[1:, 1:], edge[1:, :-1])
-            tri, normals = np.concatenate([tri, edge_tri]), np.concatenate([normals, edge_normals])
-            flip = np.append(flip, edge_normals[:, 0] > 0)
-        tri[flip] = tri[flip][:, ::-1]
-
-        # The wingtip streamline of a sharp surface is a single point, and a
-        # leading edge may repeat a point, so some cells collapse.
-        size = np.ptp(grid[..., 0])
-        tri = tri[np.linalg.norm(normals, axis=1) > 1e-12 * size**2]
-
-        if both_sides:
-            tri = np.concatenate([tri, (tri * [1, 1, -1])[:, ::-1]])
-        return tri
+        return _triangulate([(self.grid, 1, -1)] + ([] if self.edge is None else [(self.edge, 0, -1)]), both_sides)
 
     def write_stl(self, path, both_sides=False):
         """Writes a binary STL, which stores no length unit and only single precision."""
-        tri = self.triangles(both_sides)
-        stl = mesh.Mesh(np.zeros(len(tri), dtype=mesh.Mesh.dtype))
-        stl.vectors[:] = tri
-        stl.save(str(path))
+        _write_stl(path, self.triangles(both_sides))
 
     def write_streamlines(self, path):
         """

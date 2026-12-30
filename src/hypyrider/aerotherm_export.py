@@ -43,6 +43,11 @@ LIMITS = (
     "1-D conduction may not hold at the leading edge, where the radius can be close to the heat-shield thickness.",
 )
 
+EXPANSION_LIMIT = (
+    "ESTIMATED. This vehicle has an expansion upper surface. Away from the design point its flow keeps the expansion "
+    "angle of the design point, which puts the suction 3% low to 11% high between Mach 4 and 12. Thick boundary "
+    "layers weaken the expansion, so pressure and heating there can be higher than given.")
+
 
 def _commit():
     """Commit of this code, marked if it has local changes, or "unknown" outside a repository."""
@@ -171,7 +176,8 @@ def export_case(folder, surface, M_design, trajectory, stations=select_stations,
         "heating_method": HEATING_METHOD,
         "frame": "Metres. Origin at the vertex of the design cone, x downstream along its axis, lower surface facing "
                  "-y, z toward the wingtip. One half of the vehicle; the other is its mirror image in z = 0.",
-        "notes": " ".join(filter(None, [notes, settings, *LIMITS])),
+        "notes": " ".join(filter(None, [notes, settings, *LIMITS,
+                                       EXPANSION_LIMIT if surface.upper is not None else ""])),
     }
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)

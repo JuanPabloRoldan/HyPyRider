@@ -27,6 +27,7 @@ def mach_cone_vertex(leading_edge, M):
     tan_mu = np.tan(np.arcsin(1 / M))
     c = y_v + x_v * tan_mu - y_wt
     x_e = (c**2 + z_wt**2 - tan_mu**2) / (2 * tan_mu * (c - tan_mu))
-    # Eqn 2.18b: the positive root puts both points on the cone
-    y_e = np.sqrt((1 - x_e)**2 * tan_mu**2 - z_wt**2) + y_wt
+    # The nose lies straight above the axis at the cone's radius. Eqn 2.18b gives
+    # the same height as a square root, positive only for a wingtip above the axis.
+    y_e = y_v + (x_v - x_e) * tan_mu
     return np.array([x_e, -y_e, 0.0]) * length

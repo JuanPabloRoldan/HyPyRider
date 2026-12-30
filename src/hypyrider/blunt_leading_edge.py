@@ -88,6 +88,8 @@ def blunt_leading_edge(surface, radius, n_arc=16):
     ValueError
         If the vehicle is too thin for the radius at the centreline.
     """
+    if surface.upper is not None:
+        raise ValueError("round the leading edge first, then add the expansion surface behind it")
     points = surface.grid[:, 0]
     x_base = surface.grid[0, -1, 0]
     n_steps = surface.grid.shape[1] - 1
