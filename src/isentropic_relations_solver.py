@@ -1,3 +1,6 @@
+import numpy as np
+
+
 class IsentropicRelationsSolver:
 
     def __init__(self, gamma: float = 1.4) -> None:
@@ -39,7 +42,7 @@ class IsentropicRelationsSolver:
         """
         gamma = self.gamma
 
-        if Mach < 0 or gamma <= 1:
+        if np.any(Mach < 0) or gamma <= 1:
             raise ValueError(
                 "Invalid input: Mach number must be non-negative and specific "
                 "heat ratio must be greater than 1."
