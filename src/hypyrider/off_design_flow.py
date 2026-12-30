@@ -24,6 +24,7 @@ So the design point is reproduced exactly, the cone is exact at every Mach
 number, and so is the leading edge on the centreline. In between this is an
 engineering estimate. It ignores the effect of crossflow on pressure, and it
 does not notice when the shock detaches from the swept outer leading edge.
+What that costs in lift is in hypyrider.leakage.
 """
 from functools import lru_cache
 

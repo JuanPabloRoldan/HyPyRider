@@ -53,13 +53,15 @@ def test_against_tunnel_model_near_the_design_mach_number(mach_4, M, CL_4, CL_8,
     assert 1.5 < best["alpha_deg"] < 3  # "near 2 deg" in the report
 
 
-def test_lift_is_too_high_far_below_the_design_mach_number(mach_4):
+def test_leakage_far_below_the_design_mach_number(mach_4):
     """
     The same figure at Mach 2.3. The report shows the shock standing well off
-    the leading edge there, so pressure leaks to the top. That is not modelled.
+    the leading edge there, so pressure leaks to the top. The leakage model
+    comes from our own marched flows and has not been fitted to these data.
     """
     for alpha, measured in ((4, 0.178), (8, 0.298)):
-        assert 1.1 < analyze(mach_4[0], tunnel(2.3), mach_4[1], alpha)["CL"] / measured < 1.18
+        assert np.isclose(analyze(mach_4[0], tunnel(2.3), mach_4[1], alpha)["CL"], measured, rtol=0.06)
+        assert analyze(mach_4[0], tunnel(2.3), mach_4[1], alpha, leakage=False)["CL"] / measured > 1.1
 
 
 def test_against_a_mach_6_waverider():
