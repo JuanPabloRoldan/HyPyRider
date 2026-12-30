@@ -135,4 +135,4 @@ tests/           one test file per module
 
 ## License
 
-No license has been chosen yet.
+[MIT](LICENSE)
