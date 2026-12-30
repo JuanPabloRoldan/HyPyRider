@@ -11,13 +11,14 @@ HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waverider
 | Lower surface from a leading edge: grid, STL, Pointwise segments | `leading_edge`, `waverider_geometry` | The exact stream function |
 | Pressure, lift and drag coefficients on a surface mesh | `lower_surface_pressure_solver` | Oblique shock at the leading edge |
 | Lower-surface flow at other Mach numbers and incidence (estimate) | `off_design_flow` | NASA SP-3004 cone tables, oblique shock |
+| Lift, drag with skin friction, volume and areas of the whole vehicle | `aerodynamics` | Momentum balance, flat-plate friction laws |
 | 1976 standard atmosphere to 86 km | `atmosphere` | The standard's own tables |
 | Trajectories, given or integrated | `trajectory` | Allen and Eggers, NACA TR-1381 |
 | Axisymmetric method of characteristics | `moc_solver`, `moc_mesh`, `point` | Regression values only |
 | Mach cone through the nose and wingtip | `mach_cone_vertex` | Its definition |
 | Velocity interpolation on a body-fitted grid | `metric_derivative_solver` | Its two methods agree |
 
-Not there yet: an upper surface, volume, skin friction, lift-to-drag ratio, and the optimizer.
+Not there yet: the optimizer, blunt leading edges, heating, and expansion upper surfaces. The upper surface is freestream-aligned.
 
 Coordinates: x points downstream along the cone axis from the cone vertex, and the lower surface faces -y. Angles are in radians unless a name ends in `_deg`.
 
