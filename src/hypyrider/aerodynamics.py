@@ -54,6 +54,12 @@ def viscosity(T):
     return 1.716e-5 * (T / 273.1)**1.5 * (273.1 + 110) / (T + 110)
 
 
+def reference_state(p, T, M, condition):
+    """Density and viscosity at the reference temperature, and the edge velocity."""
+    T_ref = T * (1 + 0.032 * M**2 + 0.58 * (condition.T_wall / T - 1))
+    return p / (R_AIR * T_ref), viscosity(T_ref), M * np.sqrt(condition.gamma * R_AIR * T)
+
+
 def _mean_shear(s_start, s_end, p, T, M, condition):
     """
     Mean wall shear stress (Pa) between two distances from the leading edge.
@@ -61,10 +67,8 @@ def _mean_shear(s_start, s_end, p, T, M, condition):
     The local law, tau ~ s^-n, is averaged exactly because it is singular at
     the leading edge.
     """
-    T_ref = T * (1 + 0.032 * M**2 + 0.58 * (condition.T_wall / T - 1))
-    rho_ref = p / (R_AIR * T_ref)
-    u = M * np.sqrt(condition.gamma * R_AIR * T)
-    unit_re = rho_ref * u / viscosity(T_ref)
+    rho_ref, mu_ref, u = reference_state(p, T, M, condition)
+    unit_re = rho_ref * u / mu_ref
 
     def mean(coefficient, n):
         power = (s_end**(1 - n) - s_start**(1 - n)) / ((1 - n) * (s_end - s_start))
@@ -104,13 +108,44 @@ def _cells(grid):
     return 0.5 * np.cross(c - a, d - b), 0.25 * (a + b + c + d), stream / np.where(length > 0, length, 1)
 
 
-def _friction_force(grid, area, stream, p, T, M, condition):
-    """Friction force vector on a surface, given edge conditions per cell."""
+def _distance(grid):
+    """Distance from the leading edge to each cell boundary, along the middle of each strip of cells."""
     steps = np.linalg.norm(np.diff(grid, axis=1), axis=-1)
     s = np.cumsum(np.pad(steps, ((0, 0), (1, 0))), axis=1)
-    s = 0.5 * (s[:-1] + s[1:])  # along the middle of each strip of cells
+    return 0.5 * (s[:-1] + s[1:])
+
+
+def _friction_force(grid, area, stream, p, T, M, condition):
+    """Friction force vector on a surface, given edge conditions per cell."""
+    s = _distance(grid)
     tau = _mean_shear(s[:, :-1], s[:, 1:], p, T, M, condition)
     return np.sum((tau * np.linalg.norm(area, axis=-1))[..., None] * stream, axis=(0, 1))
+
+
+def upper_grid(surface):
+    """Grid of the freestream-aligned upper surface, with as many cells as the lower surface."""
+    lower, start = surface.grid, surface.upper_edge
+    x_base = lower[0, -1, 0]
+    chord = x_base - lower[:, :1, 0]
+    along = np.divide(lower[..., 0] - lower[:, :1, 0], chord, out=np.zeros(lower.shape[:2]), where=chord > 0)
+    upper = np.repeat(start[:, None], lower.shape[1], axis=1)
+    upper[..., 0] += along * (x_base - start[:, :1])
+    return upper
+
+
+def lower_edge_conditions(surface, points, condition):
+    """Pressure (Pa), temperature (K) and Mach number at points on the lower surface, from the ray angle."""
+    table = surface.flow_table
+    rays = table["Theta (radians)"].values
+    ray = np.arctan2(np.hypot(points[..., 1], points[..., 2]), points[..., 0])
+    shock = ObliqueShockSolver(condition.gamma).calculate_post_shock_conditions(condition.M, rays[-1])
+
+    def behind_shock(ratio):
+        return np.interp(ray, rays, table[ratio]) / table[ratio].iloc[-1]
+
+    return (condition.p * shock["P2_P1"] * behind_shock("P/P0"),
+            condition.T * shock["T2_T1"] * behind_shock("T/T0"),
+            np.interp(ray, rays, table["Mach"]))
 
 
 def analyze(surface, condition):
@@ -138,29 +173,14 @@ def analyze(surface, condition):
     upper_edge, x_base = surface.upper_edge, lower[0, -1, 0]
     if abs(lower[0, 0, 2]) > 1e-9 * x_base:
         raise ValueError("the leading edge must start on the centreline, z = 0")
-    chord = x_base - lower[:, :1, 0]
-    along = np.divide(lower[..., 0] - lower[:, :1, 0], chord, out=np.zeros(lower.shape[:2]), where=chord > 0)
-    upper = np.repeat(upper_edge[:, None], lower.shape[1], axis=1)
-    upper[..., 0] += along * (x_base - upper_edge[:, :1])
+    upper = upper_grid(surface)
 
     lower_area, lower_centre, lower_stream = _cells(lower)
     upper_area, upper_centre, upper_stream = _cells(upper)
     lower_area = lower_area * -np.sign(lower_area[..., 1:2].sum())
     upper_area = upper_area * np.sign(upper_area[..., 1:2].sum())
 
-    # Edge conditions on the lower surface, from the ray angle
-    table = surface.flow_table
-    rays = table["Theta (radians)"].values
-    ray = np.arctan2(np.hypot(lower_centre[..., 1], lower_centre[..., 2]), lower_centre[..., 0])
-    shock = ObliqueShockSolver(condition.gamma).calculate_post_shock_conditions(condition.M, rays[-1])
-
-    def behind_shock(ratio):
-        return np.interp(ray, rays, table[ratio]) / table[ratio].iloc[-1]
-
-    p = condition.p * shock["P2_P1"] * behind_shock("P/P0")
-    T = condition.T * shock["T2_T1"] * behind_shock("T/T0")
-    M = np.interp(ray, rays, table["Mach"])
-
+    p, T, M = lower_edge_conditions(surface, lower_centre, condition)
     pressure = -np.sum((p - condition.p)[..., None] * lower_area, axis=(0, 1))
     friction = (_friction_force(lower, lower_area, lower_stream, p, T, M, condition)
                 + _friction_force(upper, upper_area, upper_stream, condition.p, condition.T, condition.M, condition))

@@ -14,6 +14,7 @@ from hypyrider.aerodynamics import FlightCondition, analyze
 from hypyrider.atmosphere import R_AIR
 from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
+from hypyrider.heating import edge_heating, heating
 from hypyrider.optimizer import leading_edge_from_shape, optimize_waverider
 from hypyrider.waverider_geometry import LowerSurface, trace_streamlines
 
@@ -51,16 +52,17 @@ def test_against_published_sharp_waveriders(M, altitude, cone, planform, base, v
 
 # Mach, dynamic pressure (atm), speed (m/s), base height and semi-span over
 # length, volume (m^3), leading-edge, pressure and friction drag (x 1000), L/D, and a uniform wall
-# temperature (K) from the ranges in the text of the report
+# temperature (K) from the ranges in the text of the report. Then, on the leading edge, the largest
+# attachment-line Reynolds number, the largest heat flux (kW/m^2) and the wall temperature (K) there
 BLUNT = [
-    (5, 0.196, 1529, 0.077, 0.34, 1669, 0.19, 2.6, 2.1, 7.4, 850),
-    (10, 0.199, 3243, 0.106, 0.22, 1845, 0.24, 4.0, 2.0, 5.8, 1250),
-    (15, 0.203, 5047, 0.116, 0.19, 1685, 0.27, 4.5, 1.6, 5.7, 1550),
-    (20, 0.206, 6744, 0.119, 0.19, 1850, 0.23, 4.6, 1.4, 5.8, 1850),
-    (5, 0.998, 1475, 0.075, 0.35, 1685, 0.20, 2.5, 1.4, 8.7, 850),
-    (10, 0.990, 3024, 0.105, 0.23, 1931, 0.26, 4.0, 1.4, 6.4, 1250),
-    (15, 0.998, 4699, 0.117, 0.15, 1389, 0.19, 4.5, 1.4, 6.0, 1550),
-    (20, 1.007, 6423, 0.120, 0.13, 1093, 0.25, 4.6, 1.4, 5.9, 1850),
+    (5, 0.196, 1529, 0.077, 0.34, 1669, 0.19, 2.6, 2.1, 7.4, 850, 272, 73.1, 1127),
+    (10, 0.199, 3243, 0.106, 0.22, 1845, 0.24, 4.0, 2.0, 5.8, 1250, 223, 842.9, 1900),
+    (15, 0.203, 5047, 0.116, 0.19, 1685, 0.27, 4.5, 1.6, 5.7, 1550, 154, 2314.1, 1900),
+    (20, 0.206, 6744, 0.119, 0.19, 1850, 0.23, 4.6, 1.4, 5.8, 1850, 118, 5067.4, 1900),
+    (5, 0.998, 1475, 0.075, 0.35, 1685, 0.20, 2.5, 1.4, 8.7, 850, 623, 84.1, 1167),
+    (10, 0.990, 3024, 0.105, 0.23, 1931, 0.26, 4.0, 1.4, 6.4, 1250, 538, 1500.2, 1900),
+    (15, 0.998, 4699, 0.117, 0.15, 1389, 0.19, 4.5, 1.4, 6.0, 1550, 304, 5233.8, 1900),
+    (20, 1.007, 6423, 0.120, 0.13, 1093, 0.25, 4.6, 1.4, 5.9, 1850, 250, 9545.7, 1900),
 ]
 
 
@@ -78,11 +80,12 @@ def carved_radius(surface, smallest):
     return np.maximum(np.maximum.accumulate(0.5 * np.array(thickness)[::-1])[::-1], smallest)
 
 
-@pytest.mark.parametrize("M, q, speed, base, semi_span, volume, CD_edge, CD_pressure, CD_friction, L_D, T_wall", BLUNT)
+@pytest.mark.parametrize("M, q, speed, base, semi_span, volume, CD_edge, CD_pressure, CD_friction, L_D, T_wall, "
+                         "R_attachment, q_edge, T_edge", BLUNT)
 def test_against_published_blunt_waveriders(M, q, speed, base, semi_span, volume, CD_edge, CD_pressure, CD_friction,
-                                            L_D, T_wall):
+                                            L_D, T_wall, R_attachment, q_edge, T_edge):
     """
-    NASA CR-189586, Tables 1 to 4 and 6: 60 m long, 7.5 deg cone, blunted as
+    NASA CR-189586, Tables 1 to 6: 60 m long, 7.5 deg cone, blunted as
     in the report. The leading edges are not published, so this blunts the
     best sharp waverider of the same size. The transition front is not
     tabulated, so the friction must lie between our laminar and turbulent
@@ -103,6 +106,13 @@ def test_against_published_blunt_waveriders(M, q, speed, base, semi_span, volume
     assert laminar["CD_friction"] < CD_friction / 1000 < 1.1 * ours["CD_friction"]
     if q > 0.9 and M <= 10:  # the leading edge, and so nearly all of the surface, is turbulent
         assert np.isclose(ours["L_D"], L_D, rtol=0.1)
+
+    hot = dataclasses.replace(turbulent, T_wall=T_edge)
+    assert np.isclose(edge_heating(blunt, hot)["R_attachment"].max(), R_attachment, rtol=0.2)
+    # The report's nose lies between a cylinder and a sphere (a factor of 1.41); ours is a sphere
+    nose = heating(blunt, hot).iloc[-1]
+    q_nose = nose["CH0_kg_m2_s"] * (nose["h_r_J_kg"] - 3.5 * R_AIR * (T_edge - 298.15)) / 1000
+    assert 0.95 < q_nose / q_edge < 1.41
 
 
 def test_different_starts_and_a_global_search_agree():

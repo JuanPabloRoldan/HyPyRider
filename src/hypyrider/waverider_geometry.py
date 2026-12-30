@@ -111,6 +111,7 @@ class LowerSurface:
     grid: np.ndarray
     flow_table: pd.DataFrame  # Taylor-Maccoll solution from cone to shock
     edge: np.ndarray | None = None
+    edge_radius: np.ndarray | None = None  # one value per row of edge
 
     @property
     def upper_edge(self):
