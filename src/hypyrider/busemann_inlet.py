@@ -59,6 +59,25 @@ class BusemannInlet:
         return self.contour[0, 0] - self.contour[-1, 0]
 
 
+def shortened_wall(inlet, truncation_deg):
+    """
+    The wall with its front cut off, as (n, 2) points running upstream like the contour.
+
+    The cut is where the ray from the focus has turned truncation_deg from the leading edge.
+    The new leading edge faces the flow at an angle, so it makes a shock that the design flow
+    does not have. inlet_performance(truncation_deg=...) accounts for that.
+    """
+    theta = inlet.flow_table["Theta (radians)"].values
+    cut = theta[-1] - np.radians(truncation_deg)
+    if not theta[0] < cut <= theta[-1]:
+        raise ValueError("the cut must leave some of the wall")
+    r = inlet.contour[:, 1]
+    kept = theta < cut - 1e-9
+    # Points on one ray: interpolate the radius, then x follows.
+    r_cut = np.interp(cut, theta, r)
+    return np.vstack([inlet.contour[kept], [r_cut / np.tan(cut), r_cut]])
+
+
 def ahead_of_exit_shock(M_exit, shock_angle, gamma=1.4):
     """
     Flow just upstream of a conical shock that leaves uniform axial flow behind it.
