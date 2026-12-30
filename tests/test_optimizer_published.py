@@ -1,0 +1,115 @@
+"""
+The optimizer against published waveriders from other codes, and against an
+independent global search. The other codes use the same theory (cone flow and
+reference temperature skin friction), so this checks the implementation, not
+the theory.
+"""
+import dataclasses
+
+import numpy as np
+import pytest
+from scipy.optimize import differential_evolution
+
+from hypyrider.aerodynamics import FlightCondition, analyze
+from hypyrider.atmosphere import R_AIR
+from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
+from hypyrider.optimizer import leading_edge_from_shape, optimize_waverider
+from hypyrider.waverider_geometry import LowerSurface, trace_streamlines
+
+STARTS = [(0.5, 0.7, 0.03, 0.04, 0.03), (0.7, 0.4, 0.03, 0.04, 0.03), (0.6, 0.4, 0, 0, 0)]
+QUICK = {"n_points": 17, "n_steps": 12, "max_iterations": 300}
+
+
+def near(value, tolerance):
+    return value * (1 - tolerance), value * (1 + tolerance)
+
+
+@pytest.mark.parametrize("M, altitude, cone, planform, base, volume, CL, CD, L_D", [
+    (15, 50e3, 5.4, 1256.0, 91.92, 2216.36, 0.0178, 0.0019, 9.23),
+    (25, 50e3, 5.0, 1186.43, 88.82, 2203.88, 0.0153, 0.00167, 9.15),
+    (15, 60e3, 6.5, 1690.93, 156.45, 3937.48, 0.0256, 0.00358, 7.16),
+    (25, 60e3, 6.5, 1412.4, 140.49, 3315.32, 0.0255, 0.00367, 6.96),
+])
+def test_against_published_sharp_waveriders(M, altitude, cone, planform, base, volume, CL, CD, L_D):
+    """
+    NASA CR-189587, Tables B.2 to B.5, columns without viscous interaction:
+    60 m long, sharp, laminar, wall at 0.33 of the adiabatic wall temperature
+    (a laminar recovery factor of 0.84 is assumed here). The leading edges are
+    not published, so this finds the best one of the same size.
+    """
+    T = FlightCondition.at_altitude(M, altitude).T
+    condition = FlightCondition.at_altitude(M, altitude, T_wall=0.33 * T * (1 + 0.2 * 0.84 * M**2),
+                                            transition_reynolds=np.inf)
+    ours = optimize_waverider(condition, np.radians(cone), 60.0, starts=STARTS, **QUICK, limits={
+        "planform_area": near(planform, 0.01), "base_area": near(base, 0.01), "volume": near(volume, 0.01),
+    }).performance
+    assert np.isclose(ours["CL"], CL, rtol=0.03)
+    assert np.isclose(ours["CD"], CD, rtol=0.05)
+    assert np.isclose(ours["L_D"], L_D, rtol=0.05)
+
+
+# Mach, dynamic pressure (atm), speed (m/s), base height and semi-span over
+# length, pressure and friction drag (x 1000), L/D, and a uniform wall
+# temperature (K) from the ranges in the text of the report
+BLUNT = [
+    (5, 0.196, 1529, 0.077, 0.34, 2.6, 2.1, 7.4, 850),
+    (10, 0.199, 3243, 0.106, 0.22, 4.0, 2.0, 5.8, 1250),
+    (15, 0.203, 5047, 0.116, 0.19, 4.5, 1.6, 5.7, 1550),
+    (20, 0.206, 6744, 0.119, 0.19, 4.6, 1.4, 5.8, 1850),
+    (5, 0.998, 1475, 0.075, 0.35, 2.5, 1.4, 8.7, 850),
+    (10, 0.990, 3024, 0.105, 0.23, 4.0, 1.4, 6.4, 1250),
+    (15, 0.998, 4699, 0.117, 0.15, 4.5, 1.4, 6.0, 1550),
+    (20, 1.007, 6423, 0.120, 0.13, 4.6, 1.4, 5.9, 1850),
+]
+
+
+@pytest.mark.parametrize("M, q, speed, base, semi_span, CD_pressure, CD_friction, L_D, T_wall", BLUNT)
+def test_against_published_blunt_waveriders(M, q, speed, base, semi_span, CD_pressure, CD_friction, L_D, T_wall):
+    """
+    NASA CR-189586, Tables 1, 2, 4 and 6: 60 m long, 7.5 deg cone.
+
+    Those vehicles have a blunt leading edge, which this package does not
+    model, so our pressure drag must come out lower. Their transition front is
+    not tabulated, so their friction must lie between our laminar and turbulent
+    values.
+    """
+    T = (speed / M)**2 / (1.4 * R_AIR)
+    turbulent = FlightCondition(M, q * 101325 / (0.7 * M**2), T, T_wall=T_wall)
+    best = optimize_waverider(turbulent, np.radians(7.5), 60.0, starts=STARTS, **QUICK, limits={
+        "thickness": near(base * 60, 0.01), "span_to_length": near(2 * semi_span, 0.01)})
+    laminar = analyze(best.surface, dataclasses.replace(turbulent, transition_reynolds=np.inf))
+    ours = best.performance
+
+    assert np.isclose(ours["CL"], L_D * (CD_pressure + CD_friction) / 1000, rtol=0.05)
+    assert 0.8 < 1000 * ours["CD_pressure"] / CD_pressure < 1
+    assert laminar["CD_friction"] < CD_friction / 1000 < 1.1 * ours["CD_friction"]
+    if q > 0.9 and M <= 10:  # the leading edge, and so nearly all of the surface, is turbulent
+        assert np.isclose(ours["L_D"], L_D, rtol=0.1)
+
+
+def test_different_starts_and_a_global_search_agree():
+    """With the size limited, the simplex and differential evolution find the same waverider."""
+    condition, cone, length = FlightCondition.at_altitude(8.0, 30000), np.radians(7), 10.0
+    lowest_efficiency, widest = 0.18, 0.6
+    runs = [optimize_waverider(condition, cone, length, starts=[start], **QUICK, limits={
+        "volumetric_efficiency": (lowest_efficiency, None), "span_to_length": (None, widest)})
+        for start in [(0.3, 0.7, 0, 0, 0), (0.5, 0.5, 0, 0, 0), (0.15, 0.9, 0, 0, 0)]]
+
+    analyzer = ConicalFlowAnalyzer(condition.M, condition.gamma)
+    theta_s = analyzer.shock_angle(cone)
+    flow_table = analyzer.tabulate_tm_shock_to_cone(theta_s)
+
+    def cost(shape):
+        points, broken = leading_edge_from_shape(shape, theta_s, length, QUICK["n_points"])
+        if broken:
+            return 1000 * (1 + broken)
+        result = analyze(LowerSurface(trace_streamlines(flow_table, points, QUICK["n_steps"]), flow_table), condition)
+        excess = (max(1 - result["volumetric_efficiency"] / lowest_efficiency, 0)
+                  + max(result["span"] / length / widest - 1, 0))
+        return -result["L_D"] * (1 - 100 * excess)
+
+    search = differential_evolution(cost, [(0.02, 0.95), (0.05, 1.5)] + 3 * [(-0.3, 0.3)],
+                                    popsize=10, maxiter=60, seed=0, polish=False)
+    for run in runs:
+        assert np.isclose(run.performance["L_D"], -search.fun, rtol=0.005)
+        assert np.isclose(run.performance["span"], runs[0].performance["span"], rtol=0.1)

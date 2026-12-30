@@ -11,6 +11,10 @@ Seen along the freestream, in units of the shock radius at the base, a shape is
              joining nose and tip, positive away from the shock
 
 The simplex finds a local optimum, so several starting shapes are tried.
+
+Limit the size (span, volume or volumetric efficiency). Without limits, L/D is
+so flat that shapes with spans from 0.7 to 2.3 lengths differ by 2% or less at
+Mach 8, and the best nose position runs to the edge of the allowed range.
 """
 from dataclasses import dataclass
 
