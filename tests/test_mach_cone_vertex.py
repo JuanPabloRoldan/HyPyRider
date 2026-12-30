@@ -13,3 +13,11 @@ def test_nose_and_wingtip_lie_on_the_mach_cone(M):
     vertex = mach_cone_vertex(leading_edge, M)
     for x, y, z in leading_edge[[0, -1]] - vertex:
         assert np.isclose(np.hypot(y, z), np.tan(np.arcsin(1 / M)) * x, rtol=1e-9)
+
+
+def test_wingtip_below_the_cone_axis():
+    leading_edge = np.array([[4.0, -0.8, 0.0], [14.0, -2.1, 1.75]])
+    vertex = mach_cone_vertex(leading_edge, 8)
+    assert vertex[1] > leading_edge[1, 1]
+    for x, y, z in leading_edge - vertex:
+        assert np.isclose(np.hypot(y, z), np.tan(np.arcsin(1 / 8)) * x, rtol=1e-9)

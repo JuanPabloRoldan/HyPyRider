@@ -1,10 +1,11 @@
 """
 Lift, drag and size of a waverider at its design point.
 
-The lower surface comes from build_lower_surface(). The upper surface is
-freestream-aligned: it runs straight back from the leading edge at freestream
-pressure. The base is also at freestream pressure, the usual assumption for
-comparing shapes, so it adds no drag.
+The lower surface comes from build_lower_surface(). The upper surface is either
+freestream-aligned, running straight back from the leading edge at freestream
+pressure, or an expansion surface from build_expansion_surface(). The base is at
+freestream pressure, the usual assumption for comparing shapes, so it adds no
+drag. In flight the base pressure is lower, which favours a smaller base.
 
 Skin friction follows the reference temperature method. The turbulent law and
 the reference temperature are Eqs. (2.2) to (2.4) of Cockrell, NASA-TM-109739
@@ -16,6 +17,7 @@ import numpy as np
 
 from hypyrider.atmosphere import R_AIR, standard_atmosphere
 from hypyrider.oblique_shock_solver import ObliqueShockSolver
+from hypyrider.upper_surface import freestream_surface
 
 
 @dataclass(frozen=True)
@@ -87,7 +89,7 @@ def _friction_force(grid, area, stream, p, T, M, condition):
     return np.sum((tau * np.linalg.norm(area, axis=-1))[..., None] * stream, axis=(0, 1))
 
 
-def analyze(surface, condition):
+def analyze(surface, condition, upper=None):
     """
     Forces and size of the whole vehicle, both halves included.
 
@@ -97,6 +99,9 @@ def analyze(surface, condition):
         From build_lower_surface(), in metres, for the same Mach number and
         gamma as the condition. The leading edge must start at z = 0.
     condition : FlightCondition
+    upper : UpperSurface
+        From build_expansion_surface(), for the same lower surface, Mach number
+        and gamma. Leave out for a freestream-aligned upper surface.
 
     Returns
     -------
@@ -110,8 +115,13 @@ def analyze(surface, condition):
     leading_edge = lower[:, 0]
     if abs(leading_edge[0, 2]) > 1e-9 * lower[-1, -1, 0]:
         raise ValueError("the leading edge must start on the centreline, z = 0")
-    upper = np.stack([lower[..., 0], np.broadcast_to(leading_edge[:, None, 1], lower.shape[:2]),
-                      np.broadcast_to(leading_edge[:, None, 2], lower.shape[:2])], axis=-1)
+    if upper is None:
+        upper = freestream_surface(surface, condition.M)
+    upper_M = upper.cell_mach()
+    upper_T = condition.T * (1 + 0.5 * (condition.gamma - 1) * condition.M**2) / (
+        1 + 0.5 * (condition.gamma - 1) * upper_M**2)
+    upper_p = condition.p * (upper_T / condition.T)**(condition.gamma / (condition.gamma - 1))
+    upper = upper.grid
 
     lower_area, lower_centre, lower_stream = _cells(lower)
     upper_area, upper_centre, upper_stream = _cells(upper)
@@ -131,9 +141,10 @@ def analyze(surface, condition):
     T = condition.T * shock["T2_T1"] * behind_shock("T/T0")
     M = np.interp(ray, rays, table["Mach"])
 
-    pressure = -np.sum((p - condition.p)[..., None] * lower_area, axis=(0, 1))
+    pressure = -np.sum((p - condition.p)[..., None] * lower_area
+                       + (upper_p - condition.p)[..., None] * upper_area, axis=(0, 1))
     friction = (_friction_force(lower, lower_area, lower_stream, p, T, M, condition)
-                + _friction_force(upper, upper_area, upper_stream, condition.p, condition.T, condition.M, condition))
+                + _friction_force(upper, upper_area, upper_stream, upper_p, upper_T, upper_M, condition))
 
     # Divergence theorem over the closed half; the centreplane z = 0 adds nothing
     base = np.stack([lower[:, -1], upper[:, -1]], axis=1)

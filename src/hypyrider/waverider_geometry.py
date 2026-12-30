@@ -9,6 +9,7 @@ the origin. The lower surface faces -y. Any length unit works, and the output is
 in the unit of the leading-edge points.
 """
 from dataclasses import dataclass
+from typing import ClassVar
 
 import numpy as np
 import pandas as pd
@@ -77,19 +78,19 @@ def trace_streamlines(flow_table, leading_edge, n_steps=50):
 
 
 @dataclass
-class LowerSurface:
+class StreamSurface:
     """grid[i, j] is point j along the streamline from leading-edge point i."""
     grid: np.ndarray
-    flow_table: pd.DataFrame  # Taylor-Maccoll solution from cone to shock
+    outward_y: ClassVar[int] = -1  # sign of y on the outward normals
 
     def triangles(self, both_sides=False):
-        """(n, 3, 3) array of triangles with outward (-y) normals; empty ones are left out."""
+        """(n, 3, 3) array of triangles with outward normals; empty ones are left out."""
         a, b = self.grid[:-1, :-1], self.grid[:-1, 1:]
         d, c = self.grid[1:, :-1], self.grid[1:, 1:]
         tri = np.concatenate([np.stack(t, axis=2).reshape(-1, 3, 3) for t in ((a, b, c), (a, c, d))])
 
         normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-        flip = normals[:, 1] > 0
+        flip = normals[:, 1] * self.outward_y < 0
         tri[flip] = tri[flip][:, ::-1]
 
         # The wingtip streamline is a single point, and a leading edge may
@@ -119,6 +120,11 @@ class LowerSurface:
             for segment in lines + ends:
                 f.write(f"{len(segment)}\n")
                 f.writelines(f"{x}\t{y}\t{z}\n" for x, y, z in segment)
+
+
+@dataclass
+class LowerSurface(StreamSurface):
+    flow_table: pd.DataFrame  # Taylor-Maccoll solution from cone to shock
 
 
 def build_lower_surface(M1, gamma, theta_s, leading_edge, n_steps=50):
