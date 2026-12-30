@@ -15,8 +15,8 @@ focus. The ray angle theta is measured from +x, so it runs from the shock angle 
 the exit to pi - arcsin(1/M1) at the leading edge. The wall can be any size: lengths
 are in the unit of the exit radius.
 
-This is the inviscid design flow. There is no boundary layer and no check that the
-inlet starts: high contraction ratios will not start on their own.
+This is the inviscid design flow. inlet_performance adds friction and checks whether the
+inlet starts.
 """
 from dataclasses import dataclass
 
