@@ -166,6 +166,7 @@ HyPyRider/
 │   ├── metric_derivative_solver.py    # Grid-metric transform + characteristic-line integration
 │   ├── MachCone_Vertex_Finder.py      # Mach cone vertex from leading-edge geometry
 │   ├── process_LE_points.py           # Leading-edge point file parsing
+│   ├── trajectory.py                  # Flight history, given or integrated, with freestream conditions
 │   └── velocity_altitude_map.py       # Atmospheric properties + dynamic pressure mapping
 ├── tests/                             # pytest test suite (see below)
 ├── pytest.ini                         # pytest configuration (adds src/ to the path)
