@@ -19,6 +19,9 @@ HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waverider
 | Trajectories, given or integrated | `trajectory` | Allen and Eggers, NACA TR-1381 |
 | Axisymmetric method of characteristics | `moc_solver`, `moc_mesh`, `point` | Regression values only |
 | Mach cone through the nose and wingtip | `mach_cone_vertex` | Its definition |
+| Busemann inlet: wall and flow between two Mach numbers (inviscid, standalone) | `busemann_inlet` | NASA flowfield tables, published recoveries, conservation laws, a separate Euler solution |
+| Inlet starting limits, and friction losses in a Busemann inlet (turbulent, estimate) | `inlet_performance` | NACA wind-tunnel starting data, one published Mach 8 Navier-Stokes solution |
+| Steady supersonic flow through an axisymmetric duct | `duct_march` | NASA CFD of a Mach 4 inlet, the Busemann solution |
 | Velocity interpolation on a body-fitted grid | `metric_derivative_solver` | Its two methods agree |
 
 Limit the size when you optimize. Lift-to-drag ratio alone barely depends on span, so without limits, shapes of very different span come out within 2% of each other (checked at Mach 8).
@@ -65,6 +68,29 @@ z = np.linspace(0, 2, 40)
 leading_edge = leading_edge_from_planform(-1 - 0.1 * z**2, z, theta_s)
 surface = build_lower_surface(M1=10, gamma=1.4, theta_s=theta_s, leading_edge=leading_edge)
 surface.write_stl("lower_surface.stl", both_sides=True)
+```
+
+A Busemann inlet is designed on its own, not joined to a waverider:
+
+```python
+from hypyrider.busemann_inlet import design_busemann_inlet
+
+inlet = design_busemann_inlet(M1=7, M_exit=3)
+inlet.contour                  # wall x and r, exit radius 1
+inlet.total_pressure_recovery  # 0.949
+inlet.contraction_ratio        # 23.3
+```
+
+Lengths are in metres once friction is involved:
+
+```python
+from hypyrider.aerodynamics import FlightCondition
+from hypyrider.inlet_performance import inlet_performance
+
+inlet = design_busemann_inlet(M1=7, M_exit=3, exit_radius=0.1)
+result = inlet_performance(inlet, FlightCondition.at_altitude(7, 28000))
+result["total_pressure_recovery"]  # 0.60; friction=False gives 0.949
+result["starting"]                 # "needs starting aid"
 ```
 
 ## Develop
