@@ -107,19 +107,20 @@ def blunt_leading_edge(surface, radius, n_arc=16):
         # The new tip lies between the last section that fits and the next.
         i = int(np.argmax(room <= 0)) - 1
         polar = np.array([[np.hypot(y, z), np.arctan2(z, y)] for _, y, z in points[i:i + 2]])
-        low, width, tip = 0.0, 1.0, edge[:0]
+        low, width, tip, tip_radius = 0.0, 1.0, edge[:0], radius[:0]
         for _ in range(2):  # finds it to 1/256 of the gap
             f = low + width * np.arange(1, 17)[:, None] / 16
             r, azimuth = (polar[0] + f * (polar[1] - polar[0])).T
             x = points[i, 0] * r / polar[0, 0]  # stays on the shock cone
+            radii = radius[i] + f[:, 0] * (radius[i + 1] - radius[i])
             arcs, space = sections(np.column_stack([x, r * np.cos(azimuth), r * np.sin(azimuth)]),
-                                   _unit(tangents[i] + f * (tangents[i + 1] - tangents[i])),
-                                   radius[i] + f[:, 0] * (radius[i + 1] - radius[i]))
+                                   _unit(tangents[i] + f * (tangents[i + 1] - tangents[i])), radii)
             fits = int(np.argmax(space <= 0))
             if fits:
-                low, tip = f[fits - 1, 0], arcs[fits - 1:fits]
+                low, tip, tip_radius = f[fits - 1, 0], arcs[fits - 1:fits], radii[fits - 1:fits]
             width /= 16
         edge = np.concatenate([edge[:i + 1], tip])
+        radius = np.concatenate([radius[:i + 1], tip_radius])
 
     grid = follow_streamlines(surface.flow_table, edge[:, 0], x_base, n_steps)
-    return LowerSurface(grid, surface.flow_table, edge)
+    return LowerSurface(grid, surface.flow_table, edge, radius)
