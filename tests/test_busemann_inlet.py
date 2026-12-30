@@ -11,8 +11,9 @@ Published values that disagree with this solver, and so are not tested:
 - Mach 4 to 1.5: recovery 0.9192 from a design code and 0.9435 from inviscid CFD, with exit Mach 1.534,
   NASA/TM-20240008586 table G-3. This solver gives 0.960. The table's areas make a contraction of 8.377,
   not the 8.752 this flow needs. test_nasa_mach_4_cfd uses their contraction and comes close to the CFD.
-- Mach 5.8 to 3: recovery 0.964, Xiao et al., AIAA 2008-2634, table 1. The method is not stated. This
-  solver gives 0.978.
+- Mach 5.8 to 3: recovery 0.964, Xiao et al., AIAA 2008-2634, table 1. This solver gives 0.978. Their
+  wall is the same (see test_shortened_inlets_against_published_ones), and all their recoveries are 1 to 2
+  points below ours. Numerical loss in their simulation would do that, but they do not say.
 - Mach 8 to 5.3: inviscid recovery 0.97, Molder section 6. This solver gives 0.993. That recovery fits a
   different inlet, with contraction 11.2: see test_inlet_performance.py.
 - Mach 8.33 to 4.8: pressure ratio 26.8, Molder section 1.3. This solver gives 29.9, which is what the
