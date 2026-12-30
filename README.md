@@ -14,6 +14,7 @@ HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waverider
 | Lift, drag with skin friction, volume and areas of the whole vehicle | `aerodynamics` | Momentum balance, flat-plate friction laws |
 | Blunt leading edge of a given radius: shape, lift and drag | `blunt_leading_edge`, `aerodynamics` | Closed-form cylinder forces, cylinder tests at Mach 6.86 (NACA TN 3861), blunt waveriders from a NASA design code |
 | Heating of the surfaces, the blunt edge and the nose: film coefficient and recovery enthalpy | `heating` | Cone tests at Mach 10.6, the Reentry F flight at Mach 20, swept-cylinder tests at Mach 4 and 8, exact boundary-layer solutions (NACA Report 1379), a NASA waverider design code |
+| Heating along a trajectory, written as a folder for a heat-shield code | `aerotherm_export` | The interface validator, and a cone at up to 15 degrees incidence (NASA TN D-5450) |
 | Shape optimization within limits (Nelder-Mead) | `optimizer` | CFD of a published Mach 4 waverider, two NASA design codes at Mach 5 to 25, and a global search |
 | 1976 standard atmosphere to 86 km | `atmosphere` | The standard's own tables |
 | Trajectories, given or integrated | `trajectory` | Allen and Eggers, NACA TR-1381 |
@@ -37,6 +38,8 @@ A real leading edge needs a radius: pass `edge_radius` (metres) to `optimize_wav
 
 One wind-tunnel set at low density is left out of the table: ours is 16 to 40% above it. The nose row is a sphere, an upper limit. The gas is perfect, and the drop in heating from edge bluntness and the extra heating near a transition front are left out. Transition on the surfaces is an input (`transition_reynolds`).
 
+`export_case(folder, surface, M_design, trajectory)` writes that heating along a trajectory for a heat-shield code, with these limits in the `notes` of `case.json`. The format and its validator are in `interface/`. Check a folder with `python interface/aerotherm.py check FOLDER`. Heating away from the design point is an estimate: on the windward side of a cone it is up to 18% low at 10 to 15 degrees incidence.
+
 Not there yet: expansion upper surfaces. The upper surface is freestream-aligned.
 
 Coordinates: x points downstream along the cone axis from the cone vertex, and the lower surface faces -y. Angles are in radians unless a name ends in `_deg`.
@@ -53,6 +56,7 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[plot]"
 python examples/design_point.py   # one shape
 python examples/optimize.py       # the best shape, about 10 seconds
+python examples/export_heating.py # heating for a heat-shield code, about 30 seconds
 ```
 
 ```python
@@ -81,6 +85,7 @@ Both checks run in CI on every pull request. Every new solver needs a test again
 src/hypyrider/   the package
 examples/        scripts that use it
 data/            input geometry
+interface/       file format shared with the heat-shield code, and its validator
 tests/           one test file per module
 ```
 

@@ -1,5 +1,5 @@
 """
-Convective heating of a waverider at its design point.
+Convective heating of a waverider.
 
 The result is a film coefficient and a recovery enthalpy, never a heat flux:
 
@@ -37,6 +37,7 @@ from hypyrider.aerodynamics import (
     viscosity,
 )
 from hypyrider.atmosphere import R_AIR
+from hypyrider.off_design_flow import flat_upper_surface
 
 PRANDTL = 0.71
 T_DATUM = 298.15  # K, where enthalpy is zero
@@ -231,7 +232,7 @@ def sphere_stagnation_film(radius, condition):
     return 0.763 * _stagnation_film(p_stagnation, T_total, gradient, condition.T_wall)
 
 
-def edge_heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT):
+def edge_heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT, alpha_deg=0.0):
     """
     Heating of each cell of a blunt leading edge, as a cylinder with the local sweep and radius.
 
@@ -241,15 +242,16 @@ def edge_heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT
     area = area * -np.sign(area[..., 0].sum())
     along = np.diff(surface.edge, axis=0)
     along = 0.5 * (along[:, :-1] + along[:, 1:])
-    sweep = np.arcsin(np.clip(np.abs(along[..., 0]) / np.linalg.norm(along, axis=-1), 0, 1))
-    facing = -area[..., 0] / np.linalg.norm(area, axis=-1)
+    wind = np.array([np.cos(np.radians(alpha_deg)), np.sin(np.radians(alpha_deg)), 0])
+    sweep = np.arcsin(np.clip(np.abs(along @ wind) / np.linalg.norm(along, axis=-1), 0, 1))
+    facing = -(area @ wind) / np.linalg.norm(area, axis=-1)
     phi = np.arccos(np.clip(facing / np.cos(sweep), 0, 1))
     radius = np.broadcast_to(0.5 * (surface.edge_radius[:-1] + surface.edge_radius[1:])[:, None], phi.shape)
     return swept_cylinder_heating(sweep, phi, radius, condition, attachment_line_limit) | {
         "area": area, "centre": centre, "phi": phi, "radius": radius}
 
 
-def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT):
+def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT, flow=None, alpha_deg=0.0):
     """
     Heating of one half of the vehicle, one row per cell.
 
@@ -262,20 +264,30 @@ def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT):
         CH0 depends weakly on its T_wall.
     attachment_line_limit : float
         See swept_cylinder_heating().
+    flow : OffDesignFlow
+        Of the same waverider. Needed away from the design Mach number and at
+        incidence. Without it the condition must be the design point.
+    alpha_deg : float
+        Angle of attack; positive raises the pressure on the lower surface.
 
     Returns
     -------
     pd.DataFrame
-        region ("lower", "upper", "leading_edge" or "nose"), x_m, y_m, z_m,
+        region ("lower", "upper", "leading_edge" or "nose"), strip and cell
+        (position along the span and along the flow or around the edge), x_m, y_m, z_m,
         outward normal nx, ny, nz, s_m (distance from the leading edge, or
         around the edge from its stagnation line), R_nose_m (edge radius, NaN
         on the surfaces), CH0_kg_m2_s, h_r_J_kg, p_w_Pa and bl_state.
     """
+    if alpha_deg and flow is None:
+        raise ValueError("incidence needs the off-design flow")
+
     def rows(region, centre, area, s, radius, CH0, h_r, p, turbulent):
         size = np.linalg.norm(area, axis=-1)
         keep = size > 1e-12 * size.max()  # a sharp wingtip has collapsed cells
         normal = area[keep] / size[keep][:, None]
-        columns = {"region": region}
+        strip, cell = np.indices(size.shape) if size.ndim == 2 else (np.zeros((2, 1), dtype=int))
+        columns = {"region": region, "strip": strip[keep], "cell": cell[keep]}
         columns |= dict(zip(("x_m", "y_m", "z_m"), centre[keep].T)) | dict(zip(("nx", "ny", "nz"), normal.T))
         for name, value in (("s_m", s), ("R_nose_m", radius), ("CH0_kg_m2_s", CH0), ("h_r_J_kg", h_r), ("p_w_Pa", p)):
             columns[name] = np.broadcast_to(value, size.shape)[keep]
@@ -289,19 +301,26 @@ def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT):
         area = area * outward * np.sign(area[..., 1].sum())
         s = _distance(grid)
         if region == "lower":
-            p, T, M = lower_edge_conditions(surface, centre, condition)
+            if flow is None:
+                p, T, M = lower_edge_conditions(surface, centre, condition)
+            else:
+                edge = flow.edge_conditions(centre.reshape(-1, 3), condition.M, alpha_deg)
+                p, T, M = (edge[k].reshape(s[:, 1:].shape) for k in ("p_ratio", "T_ratio", "Mach"))
+                p, T = p * condition.p, T * condition.T
             # Streamlines stay in planes through the cone axis, so they spread with the distance from it
             spacing = np.hypot(grid[..., 1], grid[..., 2])
             spacing = 0.5 * (spacing[:-1] + spacing[1:])
         else:
-            p, T, M = (np.full(centre.shape[:2], value) for value in (condition.p, condition.T, condition.M))
+            top = flat_upper_surface(condition.M, condition.gamma, alpha_deg)
+            p, T, M = (np.full(centre.shape[:2], value) for value in (
+                condition.p * top["p_ratio"], condition.T * top["T_ratio"], top["Mach"]))
             spacing = np.ones_like(s)
         with np.errstate(divide="ignore", invalid="ignore"):  # collapsed cells
             CH0, h_r, turbulent = surface_heating(s, spacing, p, T, M, condition)
         tables.append(rows(region, centre, area, 0.5 * (s[:, 1:] + s[:, :-1]), np.nan, CH0, h_r, p, turbulent))
 
     if surface.edge is not None:
-        edge = edge_heating(surface, condition, attachment_line_limit)
+        edge = edge_heating(surface, condition, attachment_line_limit, alpha_deg)
         tables.append(rows("leading_edge", edge["centre"], edge["area"], edge["radius"] * edge["phi"], edge["radius"],
                            edge["CH0"], edge["h_r"], edge["p_w"], edge["turbulent"]))
 

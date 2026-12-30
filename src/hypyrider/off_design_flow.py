@@ -27,6 +27,7 @@ from functools import lru_cache
 import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.interpolate import PchipInterpolator
+from scipy.optimize import brentq
 
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 from hypyrider.isentropic_relations_solver import IsentropicRelationsSolver
@@ -100,6 +101,41 @@ def wedge_curves(M, gamma, n=400):
     delta = np.append(0, shock["delta"][:end])
     return (PchipInterpolator(delta, np.append(0, _pressure_coefficient(shock["P2_P1"], M, gamma)[:end])),
             PchipInterpolator(delta, np.append(0, entropy[:end])), delta[-1])
+
+
+def flat_upper_surface(M, gamma, alpha_deg):
+    """
+    Flow over an upper surface that lies along the freestream at zero incidence.
+
+    Positive incidence turns the flow away from it (Prandtl-Meyer expansion),
+    negative incidence turns the flow into it (oblique shock).
+
+    Returns
+    -------
+    dict of float
+        "p_ratio" (p / p_inf), "T_ratio" (T / T_inf) and "Mach".
+    """
+    turn = np.radians(alpha_deg)
+    T0 = 1 + 0.5 * (gamma - 1) * M**2
+    if turn >= 0:
+        k = np.sqrt((gamma + 1) / (gamma - 1))
+
+        def angle(mach):
+            beta = np.sqrt(mach**2 - 1)
+            return k * np.arctan(beta / k) - np.arctan(beta)
+
+        if angle(M) + turn >= angle(1e4):
+            raise ValueError(f"at Mach {M:g} the flow cannot turn by {alpha_deg:g} deg without leaving the surface")
+        mach = brentq(lambda m: angle(m) - angle(M) - turn, M, 1e4)
+        T_ratio = T0 / (1 + 0.5 * (gamma - 1) * mach**2)
+        return {"p_ratio": T_ratio**(gamma / (gamma - 1)), "T_ratio": T_ratio, "Mach": mach}
+
+    Cp, entropy, largest = wedge_curves(M, gamma)
+    if -turn > largest:
+        raise ValueError(f"at Mach {M:g} the shock on the upper surface detaches at {alpha_deg:g} deg")
+    p_ratio = 1 + 0.5 * gamma * M**2 * float(Cp(-turn))
+    T_ratio = (p_ratio * np.exp(entropy(-turn)))**((gamma - 1) / gamma)
+    return {"p_ratio": p_ratio, "T_ratio": T_ratio, "Mach": np.sqrt(2 / (gamma - 1) * (T0 / T_ratio - 1))}
 
 
 class OffDesignFlow:
