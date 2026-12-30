@@ -23,6 +23,7 @@ from scipy.interpolate import PchipInterpolator
 from scipy.optimize import minimize
 
 from hypyrider.aerodynamics import analyze
+from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 from hypyrider.leading_edge import leading_edge_from_planform
 from hypyrider.waverider_geometry import LowerSurface, trace_streamlines
@@ -74,7 +75,7 @@ def leading_edge_from_shape(shape, theta_s, length, n_points=31):
 
 
 def optimize_waverider(condition, cone_angle, length, objective=lambda performance: performance["L_D"], limits=None,
-                       starts=STARTS, n_points=31, n_steps=25, max_iterations=600):
+                       starts=STARTS, n_points=31, n_steps=25, max_iterations=600, edge_radius=0.0):
     """
     Finds the leading edge that maximizes an objective.
 
@@ -97,6 +98,9 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
         Resolution of the surface.
     max_iterations : int
         For each simplex run.
+    edge_radius : float
+        Radius of the leading edge in metres, 0 for a sharp one. The length is
+        then that of the sharp vehicle, before the edge is cut back.
 
     Returns
     -------
@@ -117,6 +121,11 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
         if broken:
             return None, None, broken
         surface = LowerSurface(trace_streamlines(flow_table, leading_edge, n_steps), flow_table)
+        if edge_radius:
+            try:
+                surface = blunt_leading_edge(surface, edge_radius)
+            except ValueError:  # too thin for the radius
+                return None, None, 1.0
         return surface, analyze(surface, condition), 0.0
 
     def excess(shape, performance):

@@ -12,6 +12,7 @@ HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waverider
 | Pressure, lift and drag coefficients on a surface mesh | `lower_surface_pressure_solver` | Oblique shock at the leading edge |
 | Lower-surface flow at other Mach numbers and incidence (estimate) | `off_design_flow` | NASA SP-3004 cone tables, oblique shock |
 | Lift, drag with skin friction, volume and areas of the whole vehicle | `aerodynamics` | Momentum balance, flat-plate friction laws |
+| Blunt leading edge of a given radius: shape, lift and drag | `blunt_leading_edge`, `aerodynamics` | Closed-form cylinder forces, cylinder tests at Mach 6.86 (NACA TN 3861), blunt waveriders from a NASA design code |
 | Shape optimization within limits (Nelder-Mead) | `optimizer` | CFD of a published Mach 4 waverider, two NASA design codes at Mach 5 to 25, and a global search |
 | 1976 standard atmosphere to 86 km | `atmosphere` | The standard's own tables |
 | Trajectories, given or integrated | `trajectory` | Allen and Eggers, NACA TR-1381 |
@@ -21,7 +22,9 @@ HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waverider
 
 Limit the size when you optimize. Lift-to-drag ratio alone barely depends on span, so without limits, shapes of very different span come out within 2% of each other (checked at Mach 8).
 
-Not there yet: blunt leading edges, heating, and expansion upper surfaces. The upper surface is freestream-aligned.
+A real leading edge needs a radius: pass `edge_radius` (metres) to `optimize_waverider`, or call `blunt_leading_edge` on a surface. Its drag comes out about 5% below measured cylinders. The edge is assumed not to disturb the rest of the lower surface, so keep the radius much smaller than the vehicle is thick.
+
+Not there yet: heating and expansion upper surfaces. The upper surface is freestream-aligned.
 
 Coordinates: x points downstream along the cone axis from the cone vertex, and the lower surface faces -y. Angles are in radians unless a name ends in `_deg`.
 

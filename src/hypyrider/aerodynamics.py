@@ -9,6 +9,10 @@ comparing shapes, so it adds no drag.
 Skin friction follows the reference temperature method. The turbulent law and
 the reference temperature are Eqs. (2.2) to (2.4) of Cockrell, NASA-TM-109739
 (1994); the laminar law is the Blasius solution. Both use local edge conditions.
+
+A blunt leading edge is treated as a swept cylinder. The flow along it is
+dropped, and modified Newtonian pressure uses the Mach number normal to it
+(Penland, NACA TN 3861, 1957). Its friction is left out.
 """
 from dataclasses import dataclass
 
@@ -70,6 +74,28 @@ def _mean_shear(s_start, s_end, p, T, M, condition):
     return np.where(edge_re < condition.transition_reynolds, mean(0.664, 0.5), mean(0.0592, 0.2))
 
 
+def stagnation_pressure_coefficient(M, gamma=1.4):
+    """(stagnation pressure behind a normal shock - p) / q, or without the shock below Mach 1."""
+    M = np.asarray(M, dtype=float)
+    M2 = np.maximum(M, 1)**2
+    behind_shock = (((gamma + 1)**2 * M2 / (4 * gamma * M2 - 2 * (gamma - 1)))**(gamma / (gamma - 1))
+                    * (1 - gamma + 2 * gamma * M2) / (gamma + 1))
+    ratio = np.where(M > 1, behind_shock, (1 + 0.5 * (gamma - 1) * M**2)**(gamma / (gamma - 1)))
+    return (ratio - 1) / (0.5 * gamma * M**2)
+
+
+def _edge_force(edge, condition):
+    """Pressure force vector, over q, on a blunt leading edge."""
+    area, _, _ = _cells(edge)
+    area = area * -np.sign(area[..., 0].sum())
+    along = np.diff(edge, axis=0)
+    along = 0.5 * (along[:, :-1] + along[:, 1:])
+    cos_sweep = np.sqrt(1 - (along[..., 0] / np.linalg.norm(along, axis=-1))**2)
+    facing = np.maximum(-area[..., 0] / np.linalg.norm(area, axis=-1), 0)
+    Cp = stagnation_pressure_coefficient(condition.M * cos_sweep, condition.gamma) * facing**2
+    return -np.sum(Cp[..., None] * area, axis=(0, 1))
+
+
 def _cells(grid):
     """Area vectors (either sign), centres and unit streamwise vectors of the cells of a grid."""
     a, b, d, c = grid[:-1, :-1], grid[:-1, 1:], grid[1:, :-1], grid[1:, 1:]
@@ -94,24 +120,28 @@ def analyze(surface, condition):
     Parameters
     ----------
     surface : LowerSurface
-        From build_lower_surface(), in metres, for the same Mach number and
-        gamma as the condition. The leading edge must start at z = 0.
+        From build_lower_surface() or blunt_leading_edge(), in metres, for the
+        same Mach number and gamma as the condition. The leading edge must
+        start at z = 0.
     condition : FlightCondition
 
     Returns
     -------
     dict of float
-        CL, CD, CD_pressure, CD_friction, L_D (on planform area); length, span,
+        CL, CD, CD_pressure, CD_friction, L_D (on planform area); CD_edge, the
+        part of CD_pressure on a blunt leading edge; length, span,
         thickness (at the base, on the centreline), planform_area, wetted_area
         (without the base), base_area, volume, and volumetric_efficiency =
         volume^(2/3) / planform_area.
     """
     lower = surface.grid
-    leading_edge = lower[:, 0]
-    if abs(leading_edge[0, 2]) > 1e-9 * lower[-1, -1, 0]:
+    upper_edge, x_base = surface.upper_edge, lower[0, -1, 0]
+    if abs(lower[0, 0, 2]) > 1e-9 * x_base:
         raise ValueError("the leading edge must start on the centreline, z = 0")
-    upper = np.stack([lower[..., 0], np.broadcast_to(leading_edge[:, None, 1], lower.shape[:2]),
-                      np.broadcast_to(leading_edge[:, None, 2], lower.shape[:2])], axis=-1)
+    chord = x_base - lower[:, :1, 0]
+    along = np.divide(lower[..., 0] - lower[:, :1, 0], chord, out=np.zeros(lower.shape[:2]), where=chord > 0)
+    upper = np.repeat(upper_edge[:, None], lower.shape[1], axis=1)
+    upper[..., 0] += along * (x_base - upper_edge[:, :1])
 
     lower_area, lower_centre, lower_stream = _cells(lower)
     upper_area, upper_centre, upper_stream = _cells(upper)
@@ -139,16 +169,25 @@ def analyze(surface, condition):
     base = np.stack([lower[:, -1], upper[:, -1]], axis=1)
     base_area, base_centre, _ = _cells(base)
     base_area = np.abs(base_area)  # points along +x
-    volume = 2 / 3 * sum(np.sum(area * centre) for area, centre in (
-        (lower_area, lower_centre), (upper_area, upper_centre), (base_area * [1, 0, 0], base_centre)))
-
+    faces = [(lower_area, lower_centre), (upper_area, upper_centre), (base_area * [1, 0, 0], base_centre)]
     planform = 2 * upper_area[..., 1].sum()
     wetted = 2 * (np.linalg.norm(lower_area, axis=-1).sum() + np.linalg.norm(upper_area, axis=-1).sum())
+    edge_force = np.zeros(3)
+    if surface.edge is not None:
+        edge_area, edge_centre, _ = _cells(surface.edge)
+        edge_area = edge_area * -np.sign(edge_area[..., 0].sum())
+        faces.append((edge_area, edge_centre))  # the flat wingtip lies in a plane through the axis and adds nothing
+        planform += 2 * np.maximum(edge_area[..., 1], 0).sum()
+        wetted += 2 * np.linalg.norm(edge_area, axis=-1).sum()
+        edge_force = _edge_force(surface.edge, condition) * condition.dynamic_pressure
+        pressure = pressure + edge_force
+    volume = 2 / 3 * sum(np.sum(area * centre) for area, centre in faces)
+    outline = np.concatenate([lower.reshape(-1, 3), upper_edge] + ([] if surface.edge is None else [*surface.edge]))
     scale = 2 / (condition.dynamic_pressure * planform)
     CD_pressure, CD_friction = pressure[0] * scale, friction[0] * scale
     CL, CD = (pressure[1] + friction[1]) * scale, CD_pressure + CD_friction
     return {"CL": CL, "CD": CD, "CD_pressure": CD_pressure, "CD_friction": CD_friction, "L_D": CL / CD,
-            "length": np.ptp(lower[..., 0]), "span": 2 * leading_edge[:, 2].max(),
+            "CD_edge": edge_force[0] * scale, "length": np.ptp(outline[:, 0]), "span": 2 * outline[:, 2].max(),
             "thickness": base[0, 1, 1] - base[0, 0, 1], "planform_area": planform, "wetted_area": wetted,
             "base_area": 2 * base_area[..., 0].sum(),
             "volume": volume, "volumetric_efficiency": volume**(2 / 3) / planform}
