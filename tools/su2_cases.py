@@ -4,7 +4,8 @@ Cases for SU2 (https://su2code.github.io) that check marching_euler and add what
     python tools/su2_cases.py cases            the full set
     python tools/su2_cases.py small --small    the same at low resolution, to try the setup
 
-One folder per case, with mesh.su2 and one .cfg file. The vehicle is a Mach 8
+One folder per case, with mesh.su2 and euler.cfg, or rans_start.cfg and
+rans.cfg, which continues from it. The vehicle is a Mach 8
 waverider, 10 m long, at 30 km, with three leading-edge radii, at Mach 8 and
 at Mach 4. The mesh is a stack of the solver's own cross sections. Like the
 march it starts a little behind the nose, where the freestream comes in, and
@@ -32,7 +33,6 @@ RADII = (1 / 150, 1 / 300, 1 / 600)  # over the length
 FIRST_CELL = 5e-5  # m, for y+ of about 1
 
 COMMON = """MATH_PROBLEM= DIRECT
-RESTART_SOL= NO
 MACH_NUMBER= {M}
 AOA= {alpha}
 SIDESLIP_ANGLE= 0
@@ -47,10 +47,7 @@ MARKER_FAR= ( farfield, inlet )
 MARKER_SUPERSONIC_OUTLET= ( outlet )
 MARKER_MONITORING= ( body )
 MARKER_PLOTTING= ( body )
-NUM_METHOD_GRAD= WEIGHTED_LEAST_SQUARES
 CONV_NUM_METHOD_FLOW= AUSM
-MUSCL_FLOW= YES
-SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE
 LINEAR_SOLVER= FGMRES
 LINEAR_SOLVER_ITER= 10
 LINEAR_SOLVER_ERROR= 1E-2
@@ -59,14 +56,21 @@ CONV_FIELD= RMS_DENSITY
 CONV_RESIDUAL_MINVAL= -12
 MESH_FILENAME= mesh.su2
 TABULAR_FORMAT= CSV
+VOLUME_OUTPUT= ( COORDINATES, SOLUTION, PRIMITIVE )
+WRT_RESTART_COMPACT= NO
+RESTART_FILENAME= {result}
 OUTPUT_FILES= ( RESTART, SURFACE_CSV, SURFACE_PARAVIEW )
 OUTPUT_WRT_FREQ= 500
+WRT_FORCES_BREAKDOWN= YES
 SCREEN_WRT_FREQ_INNER= 20
 SCREEN_OUTPUT= ( INNER_ITER, RMS_DENSITY, LIFT, DRAG, AVG_CFL )
 HISTORY_OUTPUT= ( ITER, RMS_RES, AERO_COEFF, CFL_NUMBER )
 """
 EULER = """SOLVER= EULER
 MARKER_EULER= ( body )
+NUM_METHOD_GRAD= WEIGHTED_LEAST_SQUARES
+MUSCL_FLOW= YES
+SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE
 LINEAR_SOLVER_PREC= LU_SGS
 CFL_NUMBER= 0.5
 CFL_ADAPT_PARAM= ( 0.5, 1.1, 0.5, 20.0 )
@@ -85,9 +89,22 @@ FREESTREAM_TURB2LAMVISCRATIO= 1.0
 CONV_NUM_METHOD_TURB= SCALAR_UPWIND
 MUSCL_TURB= NO
 LINEAR_SOLVER_PREC= ILU
-CFL_NUMBER= 0.1
+NUM_METHOD_GRAD= GREEN_GAUSS
 CFL_REDUCTION_TURB= 0.5
+"""
+# Second order from the freestream diverges at Mach 8, so a first-order run goes first
+RANS_START = """MUSCL_FLOW= NO
+CFL_NUMBER= 0.1
 CFL_ADAPT_PARAM= ( 0.5, 1.05, 0.1, 10.0 )
+ITER= 2000
+"""
+RANS_FINAL = """RESTART_SOL= YES
+SOLUTION_FILENAME= start.dat
+MUSCL_FLOW= YES
+SLOPE_LIMITER_FLOW= VENKATAKRISHNAN_WANG
+VENKAT_LIMITER_COEFF= 0.05
+CFL_NUMBER= 1.0
+CFL_ADAPT_PARAM= ( 0.5, 1.05, 0.1, 3.0 )
 ITER= 20000
 """
 
@@ -146,8 +163,12 @@ def main():
                 nodes = np.array([np.stack([np.full_like(y, x), z, y], axis=-1)
                                   for x in stations for y, z in [grid.nodes(x)]])
                 cells = write_mesh(folder / "mesh.su2", nodes)
-                settings = EULER if kind == "euler" else RANS.format(T_wall=T_wall)
-                (folder / f"{kind}.cfg").write_text(settings + COMMON.format(M=M, alpha=alpha, p=p, T=T))
+                viscous = RANS.format(T_wall=T_wall)
+                runs = {"euler": EULER} if kind == "euler" else {
+                    "rans_start": viscous + RANS_START, "rans": viscous + RANS_FINAL}
+                for run, settings in runs.items():
+                    (folder / f"{run}.cfg").write_text(settings + COMMON.format(
+                        M=M, alpha=alpha, p=p, T=T, result="start.dat" if run == "rans_start" else "restart.dat"))
                 if force is None:
                     force = march(body, M, x_start, body.x_end, np.radians(alpha), depth=depth, lowest_pressure=0,
                                   n_out=30, n_around=60).force[-1] / (0.7 * M**2)
