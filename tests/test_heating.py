@@ -19,6 +19,7 @@ from hypyrider.heating import (
     flat_plate_film,
     heating,
     running_length,
+    shear_along,
     sphere_stagnation_film,
     surface_heating,
     swept_cylinder_heating,
@@ -122,11 +123,13 @@ def test_laminar_stagnation_line_against_exact_solutions(M, T, T_wall, sweep):
     p_line, T_line, gradient = cylinder_stagnation(M, p, T, sweep, radius)
     T_total = total_temperature(M, T)
     rho_mu_edge = p_line / (R_AIR * T_line) * viscosity(T_line)
-    _, heat = similarity_solution(T_wall / T_total, T_total / T_line, PRANDTL,
+    shear, heat = similarity_solution(T_wall / T_total, T_total / T_line, PRANDTL,
                                   lambda t: viscosity(t * T_line) / viscosity(T_line) / t)
     ours = swept_cylinder_heating(sweep, 0.0, radius, FlightCondition(M, p, T, T_wall=T_wall), np.inf)
     assert np.isclose(flux(ours["CH0"], ours["h_r"], T_wall),
                       heat * CP * T_total * np.sqrt(rho_mu_edge * gradient), rtol=0.06)
+    speed = M * np.sqrt(1.4 * R_AIR * T) * np.sin(sweep)
+    assert np.isclose(shear_along(ours["CH0"], speed), shear * np.sqrt(rho_mu_edge * gradient) * speed, rtol=0.1)
 
 
 @pytest.mark.parametrize("M, altitude, T_wall", [(6, 30e3, 300), (8, 30e3, 1200), (10, 35e3, 300), (15, 40e3, 1200)])

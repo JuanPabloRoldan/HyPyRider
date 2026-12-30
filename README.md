@@ -11,7 +11,7 @@ HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waverider
 | Lower surface from a leading edge: grid, STL, Pointwise segments | `leading_edge`, `waverider_geometry` | The exact stream function |
 | Pressure, lift and drag coefficients on a surface mesh | `lower_surface_pressure_solver` | Oblique shock at the leading edge |
 | Lower-surface flow at other Mach numbers and incidence (estimate) | `off_design_flow` | NASA SP-3004 cone tables, oblique shock |
-| Lift, drag with skin friction, volume and areas of the whole vehicle | `aerodynamics` | Momentum balance, flat-plate friction laws |
+| Lift, drag with skin friction, volume and areas of the whole vehicle, at any Mach number and incidence | `aerodynamics` | Momentum balance, flat-plate friction laws, NASA CFD and tunnel data at Mach 2.3 to 6 |
 | Upper surface shaped by an expansion, as an option | `upper_surface` | Parabolic boattail of NACA TN 2972, Prandtl-Meyer flow, mass and momentum balance |
 | Blunt leading edge of a given radius: shape, lift and drag | `blunt_leading_edge`, `aerodynamics` | Closed-form cylinder forces, cylinder tests at Mach 6.86 (NACA TN 3861), blunt waveriders from a NASA design code |
 | Heating of the surfaces, the blunt edge and the nose: film coefficient and recovery enthalpy | `heating` | Cone tests at Mach 10.6, the Reentry F flight at Mach 20, swept-cylinder tests at Mach 4 and 8, exact boundary-layer solutions (NACA Report 1379), a NASA waverider design code |
@@ -66,7 +66,19 @@ One wind-tunnel set at low density is left out of the table: ours is 16 to 40% a
 
 An expansion upper surface keeps its design-point expansion angle at other Mach numbers and at incidence (`off_design_upper_conditions`). Against the method of characteristics on the same wall, designed for Mach 8 and flown at Mach 4 to 12, the suction is 3% low to 11% high. At incidence it is exact only for a planar expansion.
 
-Not there yet: lift and drag away from the design point.
+`analyze(surface, condition, flow, alpha_deg)` gives lift and drag away from the design point, with `flow = OffDesignFlow(M_design, gamma, theta_s)`. `trim` finds the angle of attack for a given lift, or for the best L/D. Against NASA CFD of a Mach 4 waverider from -4 to 8 degrees, lift is within 8% and drag within 3%. Far below the design Mach number lift is too high (10 to 18% at Mach 2.3 for a Mach 4 design), because pressure then leaks around the edge.
+
+To optimize for a whole flight, give the optimizer its legs:
+
+```python
+legs = [Leg(FlightCondition.at_altitude(M, h), distance) for M, h, distance in
+        ((5, 24000, 1), (8, 30000, 3), (10, 33000, 2))]
+best = optimize_waverider(design, cone_angle, length, legs=legs, limits=limits)
+```
+
+Each leg is flown at its best angle of attack, at a given `lift` or at a fixed `alpha_deg`, and the average L/D over the distance is maximized. The design Mach number and cone angle stay as you set them, so try a few.
+
+[docs/limits.md](docs/limits.md) lists what the method leaves out, how much that costs, and the paper that shows it.
 
 Coordinates: x points downstream along the cone axis from the cone vertex, and the lower surface faces -y. Angles are in radians unless a name ends in `_deg`.
 

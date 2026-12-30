@@ -1,5 +1,5 @@
 """
-Lift, drag and size of a waverider at its design point.
+Lift, drag and size of a waverider.
 
 The lower surface comes from build_lower_surface(). The upper surface is
 freestream-aligned, running straight back from the leading edge at freestream
@@ -18,6 +18,7 @@ dropped, and modified Newtonian pressure uses the Mach number normal to it
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.optimize import brentq, minimize_scalar
 
 from hypyrider.atmosphere import R_AIR, standard_atmosphere
 from hypyrider.oblique_shock_solver import ObliqueShockSolver
@@ -122,14 +123,20 @@ def cylinder_pressure(phi, floor):
     return ratio, (1 - floor) * sin * (2 * cos - 4 * sin**2 * cos * (a + b * cos) + b * sin**4)
 
 
-def _edge_force(edge, condition):
+def _wind(alpha_deg):
+    """Unit vector of the freestream, seen from the vehicle."""
+    return np.array([np.cos(np.radians(alpha_deg)), np.sin(np.radians(alpha_deg)), 0])
+
+
+def _edge_force(edge, condition, alpha_deg=0.0):
     """Pressure force vector, over q, on a blunt leading edge."""
     area, _, _ = _cells(edge)
     area = area * -np.sign(area[..., 0].sum())
     along = np.diff(edge, axis=0)
     along = 0.5 * (along[:, :-1] + along[:, 1:])
-    cos_sweep = np.sqrt(1 - (along[..., 0] / np.linalg.norm(along, axis=-1))**2)
-    phi = np.arccos(np.clip(-area[..., 0] / np.linalg.norm(area, axis=-1) / cos_sweep, 0, 1))
+    wind = _wind(alpha_deg)
+    cos_sweep = np.sqrt(1 - (along @ wind / np.linalg.norm(along, axis=-1))**2)
+    phi = np.arccos(np.clip(-(area @ wind) / np.linalg.norm(area, axis=-1) / cos_sweep, 0, 1))
     M_normal, half_gamma = condition.M * cos_sweep, 0.5 * condition.gamma
     stagnation = 1 + half_gamma * M_normal**2 * stagnation_pressure_coefficient(M_normal, condition.gamma)
     Cp = (stagnation * cylinder_pressure(phi, 1 / stagnation)[0] - 1) / (half_gamma * condition.M**2)
@@ -206,7 +213,7 @@ def upper_edge_conditions(surface, condition):
     return condition.p * T_ratio**(gamma / (gamma - 1)), condition.T * T_ratio, M
 
 
-def analyze(surface, condition):
+def analyze(surface, condition, flow=None, alpha_deg=0.0):
     """
     Forces and size of the whole vehicle, both halves included.
 
@@ -218,18 +225,31 @@ def analyze(surface, condition):
         start at z = 0. With an upper surface from add_expansion_surface(),
         that one is used.
     condition : FlightCondition
+    flow : OffDesignFlow
+        Of the same waverider. Needed away from the design Mach number and at
+        incidence. Without it the condition must be the design point.
+    alpha_deg : float
+        Angle of attack; positive raises the pressure on the lower surface.
+        Lift and drag are across and along the freestream.
 
     Returns
     -------
     dict of float
         CL, CD, CD_pressure, CD_friction, L_D (on planform area); CD_edge, the
-        part of CD_pressure on a blunt leading edge; CD_base, the part on the
+        part of CD_pressure on a blunt leading edge (its friction is in
+        CD_friction); CD_base, the part on the
         base; upper_angle, the steepest descent of the upper surface against
         the freestream (degrees); length, span,
         thickness (at the base, on the centreline), planform_area, wetted_area
         (without the base), base_area, volume, and volumetric_efficiency =
         volume^(2/3) / planform_area.
     """
+    # These modules build on this one
+    from hypyrider.heating import edge_friction
+    from hypyrider.upper_surface import off_design_upper_conditions
+
+    if alpha_deg and flow is None:
+        raise ValueError("incidence needs the off-design flow")
     lower = surface.grid
     upper_edge, x_base = surface.upper_edge, lower[0, -1, 0]
     if abs(lower[0, 0, 2]) > 1e-9 * x_base:
@@ -241,8 +261,12 @@ def analyze(surface, condition):
     lower_area = lower_area * -np.sign(lower_area[..., 1:2].sum())
     upper_area = upper_area * np.sign(upper_area[..., 1:2].sum())
 
-    p, T, M = lower_edge_conditions(surface, lower_centre, condition)
-    upper_p, upper_T, upper_M = upper_edge_conditions(surface, condition)
+    if flow is None:
+        p, T, M = lower_edge_conditions(surface, lower_centre, condition)
+        upper_p, upper_T, upper_M = upper_edge_conditions(surface, condition)
+    else:
+        p, T, M = flow.cell_conditions(lower_centre, condition, alpha_deg)
+        upper_p, upper_T, upper_M = off_design_upper_conditions(surface, condition, alpha_deg)
     pressure = -np.sum((p - condition.p)[..., None] * lower_area
                        + (upper_p - condition.p)[..., None] * upper_area, axis=(0, 1))
     friction = (_friction_force(lower, lower_area, lower_stream, p, T, M, condition)
@@ -262,19 +286,60 @@ def analyze(surface, condition):
         faces.append((edge_area, edge_centre))  # the flat wingtip lies in a plane through the axis and adds nothing
         planform += 2 * np.maximum(edge_area[..., 1], 0).sum()
         wetted += 2 * np.linalg.norm(edge_area, axis=-1).sum()
-        edge_force = _edge_force(surface.edge, condition) * condition.dynamic_pressure
+        edge_force = _edge_force(surface.edge, condition, alpha_deg) * condition.dynamic_pressure
         pressure = pressure + edge_force
+        friction = friction + edge_friction(surface, condition, alpha_deg)
     base_force = (1 - condition.base_pressure_ratio) * condition.p * base_area[..., 0].sum()
     pressure = pressure + [base_force, 0, 0]
     volume = 2 / 3 * sum(np.sum(area * centre) for area, centre in faces)
     outline = np.concatenate([lower.reshape(-1, 3), upper_edge] + ([] if surface.edge is None else [*surface.edge]))
     scale = 2 / (condition.dynamic_pressure * planform)
-    CD_pressure, CD_friction = pressure[0] * scale, friction[0] * scale
-    CL, CD = (pressure[1] + friction[1]) * scale, CD_pressure + CD_friction
+    wind = _wind(alpha_deg)
+    CD_pressure, CD_friction = pressure @ wind * scale, friction @ wind * scale
+    CL, CD = (pressure + friction) @ [-wind[1], wind[0], 0] * scale, CD_pressure + CD_friction
     return {"CL": CL, "CD": CD, "CD_pressure": CD_pressure, "CD_friction": CD_friction, "L_D": CL / CD,
-            "CD_edge": edge_force[0] * scale, "CD_base": base_force * scale,
+            "CD_edge": edge_force @ wind * scale, "CD_base": base_force * wind[0] * scale,
             "upper_angle": _steepest_descent(upper_area),
             "length": np.ptp(outline[:, 0]), "span": 2 * outline[:, 2].max(),
             "thickness": base[0, 1, 1] - base[0, 0, 1], "planform_area": planform, "wetted_area": wetted,
             "base_area": 2 * base_area[..., 0].sum(),
             "volume": volume, "volumetric_efficiency": volume**(2 / 3) / planform}
+
+
+def trim(surface, condition, flow, lift=None, lowest=-4.0, highest=12.0):
+    """
+    Angle of attack that gives a lift, or the best lift-to-drag ratio.
+
+    Parameters
+    ----------
+    surface, condition, flow
+        As for analyze().
+    lift : float
+        Lift of the whole vehicle in newtons. None finds the best L/D.
+    lowest, highest : float
+        Range of angles of attack to search, in degrees.
+
+    Returns
+    -------
+    dict
+        That of analyze(), plus alpha_deg.
+
+    Raises
+    ------
+    ValueError
+        If no angle in the range gives the lift.
+    """
+    if lift is None:
+        def cost(alpha):
+            return -analyze(surface, condition, flow, alpha)["L_D"]
+        alpha = minimize_scalar(cost, bounds=(lowest, highest), method="bounded", options={"xatol": 0.01}).x
+    else:
+        def excess(alpha):
+            result = analyze(surface, condition, flow, alpha)
+            return result["CL"] * condition.dynamic_pressure * result["planform_area"] / lift - 1
+        ends = excess(lowest), excess(highest)
+        if ends[0] > 0 or ends[1] < 0:
+            raise ValueError(f"at Mach {condition.M:g} no angle of attack from {lowest:g} to {highest:g} deg "
+                             f"gives a lift of {lift:g} N")
+        alpha = brentq(excess, lowest, highest, xtol=1e-4)
+    return {**analyze(surface, condition, flow, alpha), "alpha_deg": float(alpha)}

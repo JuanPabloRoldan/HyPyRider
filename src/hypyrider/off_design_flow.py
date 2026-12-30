@@ -17,6 +17,9 @@ and the same w is then used at any other Mach number and incidence. Entropy is
 set by the shock at the leading edge, which is a wedge of the leading-edge
 deflection, and stays constant along the surface.
 
+Where negative incidence makes the surface fall away from the freestream, the
+pressure is that of a Prandtl-Meyer expansion.
+
 So the design point is reproduced exactly, the cone is exact at every Mach
 number, and so is the leading edge on the centreline. In between this is an
 engineering estimate. It ignores the effect of crossflow on pressure, and it
@@ -138,6 +141,24 @@ def flat_upper_surface(M, gamma, alpha_deg):
     return {"p_ratio": p_ratio, "T_ratio": T_ratio, "Mach": np.sqrt(2 / (gamma - 1) * (T0 / T_ratio - 1))}
 
 
+@lru_cache(maxsize=1024)
+def expansion_curve(M, gamma, largest=np.radians(30), n=200):
+    """
+    Prandtl-Meyer expansion of the freestream over a surface that falls away from it.
+
+    Returns
+    -------
+    tuple
+        Interpolator for Cp as a function of the angle (radians), and the largest angle.
+    """
+    k = np.sqrt((gamma + 1) / (gamma - 1))
+    beta = np.sqrt(M**2 - 1) * np.geomspace(1, 1e3, n)
+    turned = k * np.arctan(beta / k) - np.arctan(beta)
+    T_ratio = (1 + 0.5 * (gamma - 1) * M**2) / (1 + 0.5 * (gamma - 1) * (1 + beta**2))
+    Cp = PchipInterpolator(turned - turned[0], _pressure_coefficient(T_ratio**(gamma / (gamma - 1)), M, gamma))
+    return Cp, min(largest, turned[-1] - turned[0])
+
+
 class OffDesignFlow:
     def __init__(self, M_design, gamma, theta_s):
         """
@@ -184,8 +205,8 @@ class OffDesignFlow:
         Raises
         ------
         ValueError
-            If the flow is not supersonic, or a deflection is not positive or
-            too large for an attached shock.
+            If the flow is not supersonic, or a deflection is too large for an
+            attached shock or an attached expansion.
         """
         x, y, z = np.asarray(points, dtype=float).T
         M, gamma = float(M), self.gamma
@@ -201,21 +222,30 @@ class OffDesignFlow:
         Cp_cone, largest_cone = cone_curve(M, gamma)
         Cp_wedge, entropy_wedge, largest_wedge = wedge_curves(M, gamma)
         largest = min(largest_cone, largest_wedge)
+        Cp_expansion, lowest = expansion_curve(M, gamma)
         turned = np.concatenate([deflection, at_leading_edge])
-        if turned.min() <= 0 or turned.max() > largest:
-            raise ValueError(f"at Mach {M:g} the flow must turn by 0 to {np.degrees(largest):.1f} deg, but it turns by "
-                             f"{np.degrees(turned.min()):.1f} to {np.degrees(turned.max()):.1f} deg")
+        if turned.min() < -lowest or turned.max() > largest:
+            raise ValueError(f"at Mach {M:g} the flow can turn by {-np.degrees(lowest):.1f} to "
+                             f"{np.degrees(largest):.1f} deg, but it turns by {np.degrees(turned.min()):.1f} to "
+                             f"{np.degrees(turned.max()):.1f} deg")
 
         w = np.interp(ray, self.ray, self.wedge_weight)
-        Cp = (1 - w) * Cp_cone(deflection) + w * Cp_wedge(deflection)
+        into, away = np.maximum(deflection, 0), np.maximum(-deflection, 0)
+        Cp = np.where(deflection > 0, (1 - w) * Cp_cone(into) + w * Cp_wedge(into), Cp_expansion(away))
 
         # Total temperature is conserved, total pressure falls by exp(-entropy / R)
         p_ratio = 1 + 0.5 * gamma * M**2 * Cp
         T0 = 1 + 0.5 * (gamma - 1) * M**2
-        p0 = T0**(gamma / (gamma - 1)) * np.exp(-entropy_wedge(at_leading_edge))
+        p0 = T0**(gamma / (gamma - 1)) * np.exp(-entropy_wedge(np.maximum(at_leading_edge, 0)))
         T0_Te = (p0 / p_ratio)**((gamma - 1) / gamma)
         return {"Cp": Cp, "p_ratio": p_ratio, "T_ratio": T0 / T0_Te,
                 "Mach": np.sqrt(2 / (gamma - 1) * (T0_Te - 1))}
+
+    def cell_conditions(self, centres, condition, alpha_deg=0.0):
+        """Pressure (Pa), temperature (K) and Mach number at an array (..., 3) of points, for a FlightCondition."""
+        edge = self.edge_conditions(np.reshape(centres, (-1, 3)), condition.M, alpha_deg)
+        p, T, M = (edge[name].reshape(np.shape(centres)[:-1]) for name in ("p_ratio", "T_ratio", "Mach"))
+        return p * condition.p, T * condition.T, M
 
     def crossflow_curvature(self, points, M, alpha_deg, step=np.radians(4)):
         """
