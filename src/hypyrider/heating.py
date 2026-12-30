@@ -33,11 +33,12 @@ from hypyrider.aerodynamics import (
     lower_edge_conditions,
     reference_state,
     stagnation_pressure_coefficient,
+    upper_edge_conditions,
     upper_grid,
     viscosity,
 )
 from hypyrider.atmosphere import R_AIR
-from hypyrider.off_design_flow import flat_upper_surface
+from hypyrider.upper_surface import off_design_upper_conditions
 
 PRANDTL = 0.71
 T_DATUM = 298.15  # K, where enthalpy is zero
@@ -311,10 +312,13 @@ def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT, flo
             spacing = np.hypot(grid[..., 1], grid[..., 2])
             spacing = 0.5 * (spacing[:-1] + spacing[1:])
         else:
-            top = flat_upper_surface(condition.M, condition.gamma, alpha_deg)
-            p, T, M = (np.full(centre.shape[:2], value) for value in (
-                condition.p * top["p_ratio"], condition.T * top["T_ratio"], top["Mach"]))
-            spacing = np.ones_like(s)
+            if flow is None:
+                p, T, M = upper_edge_conditions(surface, condition)
+            else:
+                p, T, M = off_design_upper_conditions(surface, condition, alpha_deg)
+            spacing = np.ones_like(s) if surface.upper is None else surface.upper.spacing
+            if surface.upper is not None:
+                spacing = 0.5 * (spacing[:-1] + spacing[1:])
         with np.errstate(divide="ignore", invalid="ignore"):  # collapsed cells
             CH0, h_r, turbulent = surface_heating(s, spacing, p, T, M, condition)
         tables.append(rows(region, centre, area, 0.5 * (s[:, 1:] + s[:, :-1]), np.nan, CH0, h_r, p, turbulent))
