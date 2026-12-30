@@ -31,6 +31,7 @@ flowchart LR
 | **Shape** | Build a waverider from any leading edge, sharp or rounded, and save it as STL | Exact stream function, NASA design code |
 | **Optimize** | Find the best shape within limits on volume, span, thickness and more, at one condition or over a whole flight | Two NASA design codes, a global search |
 | **Forces** | Get lift, drag with skin friction, and trim at other Mach numbers and angles of attack | NASA CFD and wind tunnels, Mach 2.3 to 6 |
+| **Stability** | Find the center of pressure and how far forward the center of gravity must be, and let the optimizer limit both | Exact cone tables, SU2, NASA wind tunnel at Mach 2.3 to 4.6 |
 | **Heating** | Map heating on the surfaces, leading edge and nose, laminar or turbulent | Wind tunnels at Mach 4 to 10.6, a Mach 20 flight |
 | **Flight** | Fly a glide or entry in the standard atmosphere and export the heating history | NACA entry theory, the standard's tables |
 | **Upper surface** | Shape the top with an expansion for a better lift-to-drag ratio | Published boattail, conservation laws |

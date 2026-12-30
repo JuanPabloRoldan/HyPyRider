@@ -17,6 +17,9 @@ The simplex finds a local optimum, so several starting shapes are tried.
 Limit the size (span, volume or volumetric efficiency). Without limits, L/D is
 so flat that shapes with spans from 0.7 to 2.3 lengths differ by 2% or less at
 Mach 8, and the best nose position runs to the edge of the allowed range.
+
+Nothing keeps the best shape stable unless you ask: limit static_margin for a
+given centre of gravity, see hypyrider.stability.
 """
 from dataclasses import dataclass, field
 
@@ -29,6 +32,7 @@ from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 from hypyrider.leading_edge import leading_edge_from_planform
 from hypyrider.off_design_flow import OffDesignFlow
+from hypyrider.stability import pitch
 from hypyrider.upper_surface import add_expansion_surface
 from hypyrider.waverider_geometry import LowerSurface, trace_streamlines
 
@@ -39,6 +43,8 @@ STARTS = [
     (0.6, 0.8, -0.05, -0.05, 0.0),
 ]
 START_DROP = 0.2
+# What pitch() adds to analyze(). With legs, limits on these hold on every leg
+PITCH = {"x_trim", "x_neutral", "x_cg", "y_cg", "static_margin", "Cm_cg", "CN_alpha", "Cm_alpha", "Cm_cg_alpha"}
 INVALID = 1e12  # cost of a shape that cannot be built, far above any that can
 
 
@@ -63,7 +69,7 @@ class OptimizedWaverider:
     performance: dict      # from analyze()
     shape: np.ndarray      # nose, tip, bend[3], and drop with an expansion upper surface
     starts: list           # best objective value from each starting shape
-    legs: list = field(default_factory=list)  # from analyze() and trim(), one for each leg
+    legs: list = field(default_factory=list)  # from trim(), or pitch() if stability was asked for; one for each leg
 
 
 def leading_edge_from_shape(shape, theta_s, length, n_points=31):
@@ -111,7 +117,7 @@ def fly(surface, flow, legs):
 
 def optimize_waverider(condition, cone_angle, length, objective=None, limits=None,
                        starts=STARTS, n_points=31, n_steps=25, max_iterations=600, edge_radius=0.0,
-                       expansion=False, legs=()):
+                       expansion=False, legs=(), cg=None):
     """
     Finds the leading edge that maximizes an objective.
 
@@ -128,7 +134,9 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
         is L_D, or L_D_flight if there are legs.
     limits : dict
         {name: (lowest, highest)} for entries of that dict, or "span_to_length"
-        or "nose". Use None for no limit on one side.
+        or "nose". Use None for no limit on one side. Entries that pitch()
+        adds, such as "static_margin" and "x_trim", are allowed too. With legs
+        they must hold on every leg, otherwise at the design point.
     starts : list
         Shape vectors (nose, tip, bend[3]) to start from.
     n_points, n_steps : int
@@ -146,6 +154,9 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
         Flight conditions away from the design point to optimize for. Adds
         L_D_flight, see fly(), to the performance. Shapes that cannot fly a leg
         are refused. The design point only counts if it is one of the legs.
+    cg : tuple of float, or "centroid"
+        Centre of gravity for the stability limits, see pitch(). By default it
+        is wherever the vehicle balances, on each leg.
 
     Returns
     -------
@@ -162,54 +173,69 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
     theta_s = analyzer.shock_angle(cone_angle)
     flow_table = analyzer.tabulate_tm_shock_to_cone(theta_s)
 
-    flow = OffDesignFlow(condition.M, condition.gamma, theta_s) if legs else None
+    pitching = cg is not None or bool(PITCH & set(limits))
+    flow = OffDesignFlow(condition.M, condition.gamma, theta_s) if legs or pitching else None
 
     n_characteristics = 20  # coarse while searching, typically within 1% on L/D
 
+    def fly_all(surface):
+        results, L_D = fly(surface, flow, legs)
+        if pitching:
+            results = [{**pitch(surface, leg.condition, flow, result["alpha_deg"], cg),
+                        "alpha_deg": result["alpha_deg"]} for leg, result in zip(legs, results)]
+        return results, L_D
+
     def build(shape):
+        """The surface, its performance, that on each leg, and by how much the shape cannot be built."""
         leading_edge, broken = leading_edge_from_shape(shape[:5], theta_s, length, n_points)
         drop = shape[5] if len(shape) > 5 else 0.0
         if drop < 0:
             broken += -drop
         if broken:
-            return None, None, broken
+            return None, None, [], broken
         surface = LowerSurface(trace_streamlines(flow_table, leading_edge, n_steps), flow_table)
         if edge_radius:
             try:
                 surface = blunt_leading_edge(surface, edge_radius)
             except ValueError:  # too thin for the radius
-                return None, None, 1.0
+                return None, None, [], 1.0
         try:
             surface = add_expansion_surface(surface, condition.M, condition.gamma, drop,
                                             n_characteristics=n_characteristics)
         except ValueError:  # a smaller drop is always possible
-            return None, None, drop
-        performance = analyze(surface, condition)
-        if legs:
-            try:
-                performance["L_D_flight"] = fly(surface, flow, legs)[1]
-            except ValueError:  # the shock detaches, or the lift is out of reach
-                return None, None, 1.0
-        return surface, performance, 0.0
+            return None, None, [], drop
+        flights = []
+        try:
+            performance = pitch(surface, condition, flow, cg=cg) if pitching else analyze(surface, condition)
+            if legs:
+                flights, performance["L_D_flight"] = fly_all(surface)
+        except ValueError:  # the shock detaches, or the lift is out of reach
+            return None, None, [], 1.0
+        return surface, performance, flights, 0.0
 
-    def excess(shape, performance):
-        """Sum of the relative amounts by which limits are exceeded."""
-        values = {**performance, "span_to_length": performance["span"] / performance["length"], "nose": shape[0]}
+    def excess(shape, performance, flights):
+        """Sum of the amounts by which limits are exceeded, relative to the limit unless that is zero."""
         total = 0.0
         for name, (lowest, highest) in limits.items():
+            if name == "span_to_length":
+                values = [performance["span"] / performance["length"]]
+            elif name == "nose":
+                values = [shape[0]]
+            else:
+                values = [result[name] for result in (flights if flights and name in PITCH else [performance])]
             if lowest is not None:
-                total += max(1 - values[name] / lowest, 0)
+                total += max(lowest - min(values), 0) / (abs(lowest) or 1)
             if highest is not None:
-                total += max(values[name] / highest - 1, 0)
+                total += max(max(values) - highest, 0) / (abs(highest) or 1)
         return total
 
     def cost(shape):
-        _, performance, broken = build(shape)
+        _, performance, flights, broken = build(shape)
         if broken:
             return INVALID * (1 + broken)
         value = objective(performance)
         # Steep enough that breaking a limit never pays
-        return -value + 100 * abs(value) * excess(shape, performance)
+        return -value + 100 * abs(value) * excess(shape, performance, flights)
 
     def search(shape, sizes=(0.08, 0.03)):
         for size in sizes:  # restart once, since a simplex can collapse early
@@ -235,7 +261,7 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
     if expansion and best is not None and best[5] > 0:
         n_characteristics = 60
         best = min([search(best, sizes=(0.01,))[0], *straight_shapes], key=cost)
-    if best is None or excess(best, build(best)[1]) > 1e-3:
+    if best is None or excess(best, *build(best)[1:3]) > 1e-3:
         raise RuntimeError("no valid shape was found within the limits; widen them or give other starting shapes")
-    surface, performance, _ = build(best)
-    return OptimizedWaverider(surface, performance, best, results, fly(surface, flow, legs)[0] if legs else [])
+    surface, performance, flights, _ = build(best)
+    return OptimizedWaverider(surface, performance, best, results, flights)

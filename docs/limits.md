@@ -56,6 +56,30 @@ What stays open:
 - **Friction.** A boundary layer thickens the edge. `tools/su2_cases.py` writes viscous SU2 cases for three edge radii to measure that.
 - **Expansion upper surfaces.** The fit comes from freestream-aligned ones.
 
+## Pitching moment and stability
+
+Positions are fractions of the vehicle length. None of the measurements were used to fit anything.
+
+| Compared with | Conditions | Ours |
+| --- | --- | --- |
+| Angular momentum of the flow through the base (test) | Mach 8, design point, no friction | Moment within 0.2% |
+| Exact flow over cones, [NASA SP-3007](https://ntrs.nasa.gov/citations/19640015103) Table 2 (test) | Marched flow, 10° cone at 2° incidence, Mach 4 and 8 | Lift slope within 2%, center of pressure within 0.002 |
+| SU2, a separate CFD code without friction (test) | Mach 8 waverider at Mach 8 and 4, 0 to 4° | Center of pressure: marched flow within 0.001, fast method within 0.01 |
+| Wind-tunnel model, [NASA TP-3559](https://ntrs.nasa.gov/citations/19960045290) Fig. 27 (test) | Mach 4 design at Mach 2.3 to 4.63, 4 and 8° | Center of pressure within 0.01, neutral point within 0.016 |
+| Wind-tunnel model, [AIAA 98-0682](https://ntrs.nasa.gov/citations/20040087268) Fig. 6 (test) | Mach 6, 0 to 9° | Center of pressure 0.03 to 0.045 too far aft, for a different shape with the same planform and lower angle |
+
+The Mach 6 model joins many cone flows and has an expanding upper surface, which HyPyRider cannot draw. The report also leaves out the height of its reference point, which could be worth 0.02. The shape of the Mach 4 model is not published either; ours has the same size, cone and volume.
+
+| Left out or uncertain | Size | Evidence |
+| --- | --- | --- |
+| Air flowing sideways around the body at incidence | On a whole cone our lift slope is 5% (Mach 12) to 28% (Mach 4, 7.5° cone) too steep (test). On waveriders the sharp edges hold most of the flow in, and lift agrees much better, see above | NASA SP-3007, exact to first order in incidence |
+| Leakage moving the center of pressure | 0.003 to 0.013 forward at 0.6 times the design Mach number, 0.006 aft at most at and above it. `leakage_from_march` gives it as `shift` for one shape; `analyze` leaves it out | Our marched flows of three shapes |
+| Hot-air chemistry | The nose-up moment of the first Shuttle entry was off by about 0.03, on a blunt vehicle at much higher speed. We have no number for a waverider | [NASA study of the Shuttle's trim](https://ntrs.nasa.gov/citations/19970009643) |
+| Flaps, engine, nozzle, pitch damping, roll and yaw | Not modelled | TP-3559, section 8 |
+| Above Mach 6 | No measured moment of a waverider was found | |
+
+A static margin smaller than about 0.02 is inside these errors.
+
 ## Heating
 
 | Left out or uncertain | Size | Evidence |

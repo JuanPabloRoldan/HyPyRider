@@ -31,6 +31,7 @@ import pandas as pd
 from hypyrider.aerodynamics import (
     _cells,
     _distance,
+    _load,
     _wind,
     cylinder_pressure,
     lower_edge_conditions,
@@ -309,7 +310,7 @@ def shear_along(CH0, speed):
 
 def edge_friction(surface, condition, alpha_deg=0.0):
     """
-    Friction force vector (N) of the flow along a blunt leading edge, for one half of the vehicle.
+    Friction load (N, N m) of the flow along a blunt leading edge, for one half of the vehicle; see _load().
 
     The part from the flow around the edge is left out.
     """
@@ -319,7 +320,7 @@ def edge_friction(surface, condition, alpha_deg=0.0):
     along = along / np.linalg.norm(along, axis=-1, keepdims=True)
     speed = condition.M * np.sqrt(condition.gamma * R_AIR * condition.T) * (along @ _wind(alpha_deg))
     shear = shear_along(edge["CH0"], speed) * np.linalg.norm(edge["area"], axis=-1)
-    return np.sum(shear[..., None] * along, axis=(0, 1))
+    return _load(shear[..., None] * along, _cells(surface.edge)[1])
 
 
 def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT, flow=None, alpha_deg=0.0):

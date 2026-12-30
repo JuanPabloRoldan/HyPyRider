@@ -162,6 +162,7 @@ class MarchResult:
     p : (n, n_around) wall pressure over freestream pressure in the cells between them.
     force : (n, 3) pressure force on half of the vehicle ahead of x, in units of freestream pressure times area.
     lower_force : (n, 3) the part of it on cells that face down.
+    moment : (n,) nose-up moment of that force about the origin of x and y.
     lowest_axial_mach : float
     field : y, z (nodes) and p, u, v, w (cells) of the last section.
     """
@@ -171,6 +172,7 @@ class MarchResult:
     p: np.ndarray
     force: np.ndarray
     lower_force: np.ndarray
+    moment: np.ndarray
     lowest_axial_mach: float
     field: dict
 
@@ -281,7 +283,7 @@ def march(body, M, x_start, x_end, alpha=0.0, gamma=1.4, depth=None, n_out=60, n
     x = x_start
     old = np.array(grid.nodes(x))
     saves, next_save = [], x_start + (x_end - x_start) / n_save
-    force, lower, lowest = np.zeros(3), np.zeros(3), np.inf
+    force, lower, moment, lowest = np.zeros(3), np.zeros(3), 0.0, np.inf
 
     def cell_area(nodes):
         (y1, z1), (y2, z2) = nodes[:, 1:, 1:] - nodes[:, :-1, :-1], nodes[:, 1:, :-1] - nodes[:, :-1, 1:]
@@ -332,16 +334,19 @@ def march(body, M, x_start, x_end, alpha=0.0, gamma=1.4, depth=None, n_out=60, n
         m = m - 0.5 * (net + net1)
         W = _steady_state(m / new_area, H, gamma)
         m = _axial_flux(W, gamma * W[0] / _sound_squared(W, H, gamma)) * new_area  # the same, except at the limits
+        nodes = old[0, 0] + new[0, 0]
+        y_wall, x_wall = 0.25 * (nodes[1:] + nodes[:-1]), x + 0.5 * dx
         old, area, x = new, new_area, x + dx
 
         push = -(np.maximum(0.5 * (wall + wall1), lowest_pressure) - 1) * Si[:, 0]  # Si points away from the body
         force = force + push.sum(axis=1)
+        moment = moment + np.sum(y_wall * push[0] - x_wall * push[1])
         lower = lower + np.where(Si[1, 0] < 0, push, 0).sum(axis=1)
         lowest = min(lowest, float(np.sqrt((W[1]**2 / _sound_squared(W, H, gamma)).min())))
         if x >= next_save or x_end - x <= 1e-12 * x_end:
             if np.abs(W[0, -1] - 1).max() > 0.02:
                 raise ValueError(f"the shock leaves the grid at x = {x:g}; give a larger depth")
-            saves.append((x, new[0, 0], new[1, 0], wall1, force, lower))
+            saves.append((x, new[0, 0], new[1, 0], wall1, force, lower, moment))
             next_save += (x_end - x_start) / n_save
     columns = [np.array(column) for column in zip(*saves)]
     return MarchResult(*columns, lowest, {"y": old[0], "z": old[1], **dict(zip("puvw", W))})

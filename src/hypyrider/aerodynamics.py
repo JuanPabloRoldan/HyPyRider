@@ -143,10 +143,16 @@ def _edge_cells(edge, condition, alpha_deg=0.0):
     return area, Cp
 
 
+def _load(force, centre):
+    """Total of forces that act at given points: x, y, z, and the nose-up moment about the origin."""
+    moment = centre[..., 1] * force[..., 0] - centre[..., 0] * force[..., 1]
+    return np.array([*(force[..., i].sum() for i in range(3)), moment.sum()])
+
+
 def _edge_force(edge, condition, alpha_deg=0.0):
-    """Pressure force vector, over q, on a blunt leading edge."""
+    """Pressure load, over q, on a blunt leading edge; see _load()."""
     area, Cp = _edge_cells(edge, condition, alpha_deg)
-    return -np.sum(Cp[..., None] * area, axis=(0, 1))
+    return _load(-Cp[..., None] * area, _cells(edge)[1])
 
 
 def _cells(grid):
@@ -157,6 +163,14 @@ def _cells(grid):
     return 0.5 * np.cross(c - a, d - b), 0.25 * (a + b + c + d), stream / np.where(length > 0, length, 1)
 
 
+def _centroids(grid):
+    """Centres of area of flat cells. The mean of the corners in _cells() is off for a tapered cell."""
+    a, b, d, c = grid[:-1, :-1], grid[:-1, 1:], grid[1:, :-1], grid[1:, 1:]
+    first, second = (np.linalg.norm(np.cross(p - a, q - a), axis=-1, keepdims=True) for p, q in ((b, c), (c, d)))
+    total = first + second
+    return a + ((b - a + c - a) * first + (c - a + d - a) * second) / (3 * np.where(total > 0, total, 1))
+
+
 def _distance(grid):
     """Distance from the leading edge to each cell boundary, along the middle of each strip of cells."""
     steps = np.linalg.norm(np.diff(grid, axis=1), axis=-1)
@@ -164,11 +178,11 @@ def _distance(grid):
     return 0.5 * (s[:-1] + s[1:])
 
 
-def _friction_force(grid, area, stream, p, T, M, condition):
-    """Friction force vector on a surface, given edge conditions per cell."""
+def _friction_force(grid, area, centre, stream, p, T, M, condition):
+    """Friction load on a surface, given edge conditions per cell; see _load()."""
     s = _distance(grid)
     tau = _mean_shear(s[:, :-1], s[:, 1:], p, T, M, condition)
-    return np.sum((tau * np.linalg.norm(area, axis=-1))[..., None] * stream, axis=(0, 1))
+    return _load((tau * np.linalg.norm(area, axis=-1))[..., None] * stream, centre)
 
 
 def _steepest_descent(upper_area):
@@ -253,6 +267,14 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True):
         thickness (at the base, on the centreline), planform_area, wetted_area
         (without the base), base_area, volume, and volumetric_efficiency =
         volume^(2/3) / planform_area.
+
+        For the pitching moment, distances are fractions of the length from the
+        nose, on the top of the centreline: x back, y up. CN and CA are the
+        forces along y and x. Cm is the moment about the nose over
+        q * planform_area * length, positive nose-up. x_cp is the centre of
+        pressure, where the force crosses y = 0. x_centroid and y_centroid are
+        the centroid of the volume, which is the centre of gravity if the
+        density is uniform.
     """
     # These modules build on this one
     from hypyrider.heating import edge_friction
@@ -278,19 +300,20 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True):
     else:
         p, T, M = flow.cell_conditions(lower_centre, condition, alpha_deg)
         upper_p, upper_T, upper_M = off_design_upper_conditions(surface, condition, alpha_deg)
-    pressure = -np.sum((p - condition.p)[..., None] * lower_area
-                       + (upper_p - condition.p)[..., None] * upper_area, axis=(0, 1))
-    friction = (_friction_force(lower, lower_area, lower_stream, p, T, M, condition)
-                + _friction_force(upper, upper_area, upper_stream, upper_p, upper_T, upper_M, condition))
+    pressure = (_load((condition.p - p)[..., None] * lower_area, lower_centre)
+                + _load((condition.p - upper_p)[..., None] * upper_area, upper_centre))
+    friction = (_friction_force(lower, lower_area, lower_centre, lower_stream, p, T, M, condition)
+                + _friction_force(upper, upper_area, upper_centre, upper_stream, upper_p, upper_T, upper_M, condition))
 
     # Divergence theorem over the closed half; the centreplane z = 0 adds nothing
     base = np.stack([lower[:, -1], upper[:, -1]], axis=1)
-    base_area, base_centre, _ = _cells(base)
+    base_area, _, _ = _cells(base)
+    base_centre = _centroids(base)
     base_area = np.abs(base_area)  # points along +x
     faces = [(lower_area, lower_centre), (upper_area, upper_centre), (base_area * [1, 0, 0], base_centre)]
     planform = 2 * upper_area[..., 1].sum()
     wetted = 2 * (np.linalg.norm(lower_area, axis=-1).sum() + np.linalg.norm(upper_area, axis=-1).sum())
-    edge_force = np.zeros(3)
+    edge_force = np.zeros(4)
     if surface.edge is not None:
         edge_area, edge_centre, _ = _cells(surface.edge)
         edge_area = edge_area * -np.sign(edge_area[..., 0].sum())
@@ -300,22 +323,36 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True):
         edge_force = _edge_force(surface.edge, condition, alpha_deg) * condition.dynamic_pressure
         pressure = pressure + edge_force
         friction = friction + edge_friction(surface, condition, alpha_deg)
-    base_force = (1 - condition.base_pressure_ratio) * condition.p * base_area[..., 0].sum()
     wind = _wind(alpha_deg)
     across = np.array([-wind[1], wind[0], 0])
     if flow is not None and leakage:
         lift_factor, drag_factor = leakage_factors(surface, condition.M, condition.gamma, alpha_deg)
-        pressure = lift_factor * (pressure @ across) * across + drag_factor * (pressure @ wind) * wind
-    pressure = pressure + [base_force, 0, 0]
-    volume = 2 / 3 * sum(np.sum(area * centre) for area, centre in faces)
+        force = pressure[:3]
+        pressure = np.append(lift_factor * (force @ across) * across + drag_factor * (force @ wind) * wind,
+                             lift_factor * pressure[3])
+    base_force = _load((1 - condition.base_pressure_ratio) * condition.p * base_area * [1, 0, 0], base_centre)
+    pressure = pressure + base_force
+    total = pressure + friction
+
+    # The integrals of 1, x and y over the volume. Faces in planes through the axis add nothing
+    volume, *first_moments = (
+        2 * sum(np.sum(np.sum(area * centre, axis=-1) * weight(centre)) for area, centre in faces)
+        for weight in (lambda c: 1 / 3, lambda c: c[..., 0] / 4, lambda c: c[..., 1] / 4))
     outline = np.concatenate([lower.reshape(-1, 3), upper_edge] + ([] if surface.edge is None else [*surface.edge]))
+    length = np.ptp(outline[:, 0])
+    nose = np.array([outline[:, 0].min(), upper_edge[0, 1]])
+    centroid = (np.array(first_moments) / volume - nose) / length
     scale = 2 / (condition.dynamic_pressure * planform)
-    CD_pressure, CD_friction = pressure @ wind * scale, friction @ wind * scale
-    CL, CD = (pressure + friction) @ across * scale, CD_pressure + CD_friction
+    CD_pressure, CD_friction = pressure[:3] @ wind * scale, friction[:3] @ wind * scale
+    CL, CD = total[:3] @ across * scale, CD_pressure + CD_friction
+    CA, CN = total[:2] * scale
+    Cm = (total[3] * scale + nose[0] * CN - nose[1] * CA) / length
     return {"CL": CL, "CD": CD, "CD_pressure": CD_pressure, "CD_friction": CD_friction, "L_D": CL / CD,
-            "CD_edge": edge_force @ wind * scale, "CD_base": base_force * wind[0] * scale,
+            "CD_edge": edge_force[:3] @ wind * scale, "CD_base": base_force[:3] @ wind * scale,
+            "CN": CN, "CA": CA, "Cm": Cm, "x_cp": -Cm / CN,
+            "x_centroid": centroid[0], "y_centroid": centroid[1],
             "upper_angle": _steepest_descent(upper_area),
-            "length": np.ptp(outline[:, 0]), "span": 2 * outline[:, 2].max(),
+            "length": length, "span": 2 * outline[:, 2].max(),
             "thickness": base[0, 1, 1] - base[0, 0, 1], "planform_area": planform, "wetted_area": wetted,
             "base_area": 2 * base_area[..., 0].sum(),
             "volume": volume, "volumetric_efficiency": volume**(2 / 3) / planform}
