@@ -415,7 +415,7 @@ def accuracy(out):
 
     ranges = (("Lift, Mach 4 waverider, CFD", -8, 8), ("Drag, Mach 4 waverider, CFD", -3, 3),
               ("Lift, Mach 6 waverider, tunnel", -12, 12), ("Drag, Mach 6 waverider, tunnel", -13, 13),
-              ("Lift, Mach 4 design at Mach 2.3, tunnel", 10, 18),
+              ("Lift, Mach 4 design at Mach 2.3, tunnel", 0, 6),
               ("Laminar heating, cones, tunnel", -6, 13), ("Same at 5 to 20° incidence, tunnel", -7, 9),
               ("Same at low density, tunnel", 10, 40),
               ("Laminar heating, Mach 20, flight", -25, -9), ("Turbulent heating, Mach 20, flight", -13, 0),

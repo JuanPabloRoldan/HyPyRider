@@ -128,8 +128,8 @@ def _wind(alpha_deg):
     return np.array([np.cos(np.radians(alpha_deg)), np.sin(np.radians(alpha_deg)), 0])
 
 
-def _edge_force(edge, condition, alpha_deg=0.0):
-    """Pressure force vector, over q, on a blunt leading edge."""
+def _edge_cells(edge, condition, alpha_deg=0.0):
+    """Area vectors, pointing out, and pressure coefficients of the cells of a blunt leading edge."""
     area, _, _ = _cells(edge)
     area = area * -np.sign(area[..., 0].sum())
     along = np.diff(edge, axis=0)
@@ -140,6 +140,12 @@ def _edge_force(edge, condition, alpha_deg=0.0):
     M_normal, half_gamma = condition.M * cos_sweep, 0.5 * condition.gamma
     stagnation = 1 + half_gamma * M_normal**2 * stagnation_pressure_coefficient(M_normal, condition.gamma)
     Cp = (stagnation * cylinder_pressure(phi, 1 / stagnation)[0] - 1) / (half_gamma * condition.M**2)
+    return area, Cp
+
+
+def _edge_force(edge, condition, alpha_deg=0.0):
+    """Pressure force vector, over q, on a blunt leading edge."""
+    area, Cp = _edge_cells(edge, condition, alpha_deg)
     return -np.sum(Cp[..., None] * area, axis=(0, 1))
 
 
@@ -213,7 +219,7 @@ def upper_edge_conditions(surface, condition):
     return condition.p * T_ratio**(gamma / (gamma - 1)), condition.T * T_ratio, M
 
 
-def analyze(surface, condition, flow=None, alpha_deg=0.0):
+def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True):
     """
     Forces and size of the whole vehicle, both halves included.
 
@@ -231,6 +237,10 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0):
     alpha_deg : float
         Angle of attack; positive raises the pressure on the lower surface.
         Lift and drag are across and along the freestream.
+    leakage : bool
+        Reduce the pressure forces for the pressure that escapes around the
+        leading edge below the design Mach number, see leakage_factors().
+        Only with a flow.
 
     Returns
     -------
@@ -246,6 +256,7 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0):
     """
     # These modules build on this one
     from hypyrider.heating import edge_friction
+    from hypyrider.leakage import leakage_factors
     from hypyrider.upper_surface import off_design_upper_conditions
 
     if alpha_deg and flow is None:
@@ -290,13 +301,17 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0):
         pressure = pressure + edge_force
         friction = friction + edge_friction(surface, condition, alpha_deg)
     base_force = (1 - condition.base_pressure_ratio) * condition.p * base_area[..., 0].sum()
+    wind = _wind(alpha_deg)
+    across = np.array([-wind[1], wind[0], 0])
+    if flow is not None and leakage:
+        lift_factor, drag_factor = leakage_factors(surface, condition.M, condition.gamma, alpha_deg)
+        pressure = lift_factor * (pressure @ across) * across + drag_factor * (pressure @ wind) * wind
     pressure = pressure + [base_force, 0, 0]
     volume = 2 / 3 * sum(np.sum(area * centre) for area, centre in faces)
     outline = np.concatenate([lower.reshape(-1, 3), upper_edge] + ([] if surface.edge is None else [*surface.edge]))
     scale = 2 / (condition.dynamic_pressure * planform)
-    wind = _wind(alpha_deg)
     CD_pressure, CD_friction = pressure @ wind * scale, friction @ wind * scale
-    CL, CD = (pressure + friction) @ [-wind[1], wind[0], 0] * scale, CD_pressure + CD_friction
+    CL, CD = (pressure + friction) @ across * scale, CD_pressure + CD_friction
     return {"CL": CL, "CD": CD, "CD_pressure": CD_pressure, "CD_friction": CD_friction, "L_D": CL / CD,
             "CD_edge": edge_force @ wind * scale, "CD_base": base_force * wind[0] * scale,
             "upper_angle": _steepest_descent(upper_area),

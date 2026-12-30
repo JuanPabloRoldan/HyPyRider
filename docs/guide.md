@@ -44,7 +44,18 @@ A real leading edge needs a radius: pass `edge_radius` (metres) to `optimize_wav
 
 ## Fly away from the design point
 
-`analyze(surface, condition, flow, alpha_deg)` gives lift and drag away from the design point, with `flow = OffDesignFlow(M_design, gamma, theta_s)`. `trim` finds the angle of attack for a given lift, or for the best L/D. Against NASA CFD of a Mach 4 waverider from -4 to 8 degrees, lift is within 8% and drag within 3%. Far below the design Mach number lift is too high (10 to 18% at Mach 2.3 for a Mach 4 design), because pressure then leaks around the edge.
+`analyze(surface, condition, flow, alpha_deg)` gives lift and drag away from the design point, with `flow = OffDesignFlow(M_design, gamma, theta_s)`. `trim` finds the angle of attack for a given lift, or for the best L/D. Against NASA CFD of a Mach 4 waverider from -4 to 8 degrees, lift is within 8% and drag within 3%. Below the design Mach number, pressure leaks around the edge. `analyze` takes that off with a fast fit (`leakage=False` leaves it out). At Mach 2.3, lift is then within 6% of the tunnel data.
+
+For a closer look at one shape, compute the leakage itself in about ten seconds:
+
+```python
+from hypyrider.leakage import leakage_from_march, smooth_blunt_waverider
+
+blunt = smooth_blunt_waverider(sharp_surface, M_design, gamma, radius)
+leakage_from_march(blunt, flow, M=4, alpha_deg=4)["lift"]  # lift over that without leakage
+```
+
+It needs a swept leading edge and an axial flow that stays supersonic, so it starts a little behind the nose. See [limits.md](limits.md#leakage-around-the-leading-edge).
 
 To optimize for a whole flight, give the optimizer its legs:
 
@@ -121,6 +132,8 @@ Some things need full CFD or a test, and are not attempted: how large a separate
 | Blunt leading edge of a given radius: shape, lift and drag | `blunt_leading_edge`, `aerodynamics` | Closed-form cylinder forces, cylinder tests at Mach 6.86 (NACA TN 3861), blunt waveriders from a NASA design code |
 | Heating of the surfaces, the blunt edge and the nose: film coefficient and recovery enthalpy | `heating` | Cone tests at Mach 10.6, the Reentry F flight at Mach 20, swept-cylinder tests at Mach 4 and 8, exact boundary-layer solutions (NACA Report 1379), a NASA waverider design code |
 | Heating along a trajectory, written as a folder for a heat-shield code | `aerotherm_export` | The interface validator, and a cone at up to 15 degrees incidence (NASA TN D-5450) |
+| Flow around whole cross sections, marched downstream (no friction) | `marching_euler` | Exact cone flow, blunt delta wings at Mach 9.6 (NASA TN D-2708), SU2 |
+| Pressure lost around the leading edge, computed and as a fast fit | `leakage` | The march, NASA tunnel data at Mach 2.3, sharp and blunt wings of NASA TN D-3634 |
 | Shape optimization within limits (Nelder-Mead) | `optimizer` | CFD of a published Mach 4 waverider, two NASA design codes at Mach 5 to 25, and a global search |
 | 1976 standard atmosphere to 86 km | `atmosphere` | The standard's own tables |
 | Trajectories, given or integrated | `trajectory` | Allen and Eggers, NACA TR-1381 |

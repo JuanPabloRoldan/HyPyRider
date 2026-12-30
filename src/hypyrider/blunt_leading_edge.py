@@ -7,8 +7,8 @@ narrower. The length lost is about 2 R / tan(angle between the surfaces), some
 20 radii for a typical waverider.
 
 The rest of the lower surface keeps its sharp-edge flow. That needs a radius
-much smaller than the vehicle is thick, and it leaves out the high pressure
-that spills around a blunt edge.
+much smaller than the vehicle is thick. The pressure that spills around the
+edge is in hypyrider.leakage.
 """
 import numpy as np
 
