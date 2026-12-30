@@ -1,0 +1,6 @@
+t_s,station_id,CH0_kg_m2_s,h_r_J_kg,p_w_Pa,q_rad_W_m2,bl_state
+0,tc21,0,0,101325,0,prescribed
+0.1,tc21,0.3,1.5e6,101325,0,prescribed
+60.0,tc21,0.3,1.5e6,101325,0,prescribed
+60.1,tc21,0,0,101325,0,prescribed
+120,tc21,0,0,101325,0,prescribed

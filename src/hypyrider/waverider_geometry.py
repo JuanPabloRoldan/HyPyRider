@@ -9,7 +9,6 @@ the origin. The lower surface faces -y. Any length unit works, and the output is
 in the unit of the leading-edge points.
 """
 from dataclasses import dataclass
-from typing import ClassVar
 
 import numpy as np
 import pandas as pd
@@ -18,17 +17,62 @@ from stl import mesh
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 
 
-def trace_streamlines(flow_table, leading_edge, n_steps=50):
+def follow_streamlines(flow_table, points, x_end, n_steps=50):
     """
-    Traces the streamline from every leading-edge point to the base plane.
+    Follows the streamline through each point to a given x.
 
     In conical flow the velocity depends only on the ray angle theta from the
     cone vertex, so with r = x / cos(theta) a streamline obeys
 
         d(theta)/d(ln x) = V_theta cos(theta) / (V_r cos(theta) - V_theta sin(theta))
 
-    RK4 in ln(x) runs from the leading edge to the base exactly. The flow has no
-    swirl, so each streamline stays in its meridional plane.
+    RK4 in ln(x) runs from each point to x_end exactly. The flow has no swirl,
+    so each streamline stays in its meridional plane.
+
+    Parameters
+    ----------
+    flow_table : pd.DataFrame
+        Output of ConicalFlowAnalyzer.tabulate_tm_shock_to_cone().
+    points : array of float
+        (n, 3) points between the cone and the shock.
+    x_end : float or array of float
+        Where to stop, one value or one per point.
+    n_steps : int
+        Steps along each streamline.
+
+    Returns
+    -------
+    np.ndarray
+        (n, n_steps + 1, 3) grid of points.
+    """
+    rays, V_r, V_theta = (flow_table[c].values for c in ("Theta (radians)", "V_r", "V_theta"))
+
+    def slope(theta):
+        v_r, v_t = np.interp(theta, rays, V_r), np.interp(theta, rays, V_theta)
+        return v_t * np.cos(theta) / (v_r * np.cos(theta) - v_t * np.sin(theta))
+
+    x, y, z = np.asarray(points, dtype=float).T
+    radius = np.hypot(y, z)
+    theta = np.arctan2(radius, x)
+    h = np.log(x_end / x) / n_steps
+    x_steps = x[:, None] * np.exp(h[:, None] * np.arange(n_steps + 1))
+    x_steps[:, -1] = x_end
+    thetas = [theta]
+    for _ in range(n_steps):
+        k1 = slope(theta)
+        k2 = slope(theta + 0.5 * h * k1)
+        k3 = slope(theta + 0.5 * h * k2)
+        k4 = slope(theta + h * k3)
+        theta = theta + h * (k1 + 2 * k2 + 2 * k3 + k4) / 6
+        thetas.append(theta)
+
+    scale = x_steps * np.tan(np.column_stack(thetas)) / radius[:, None]
+    return np.stack([x_steps, y[:, None] * scale, z[:, None] * scale], axis=-1)
+
+
+def trace_streamlines(flow_table, leading_edge, n_steps=50):
+    """
+    Traces the streamline from every leading-edge point to the base plane.
 
     Parameters
     ----------
@@ -45,69 +89,92 @@ def trace_streamlines(flow_table, leading_edge, n_steps=50):
         (n, n_steps + 1, 3) grid of points. A leading-edge point already on the
         base plane is repeated.
     """
-    rays, V_r, V_theta = (flow_table[c].values for c in ("Theta (radians)", "V_r", "V_theta"))
-
-    def slope(theta):
-        v_r, v_t = np.interp(theta, rays, V_r), np.interp(theta, rays, V_theta)
-        return v_t * np.cos(theta) / (v_r * np.cos(theta) - v_t * np.sin(theta))
-
-    x, y, z = np.asarray(leading_edge, dtype=float).T
-    radius = np.hypot(y, z)
-    theta = np.arctan2(radius, x)
+    leading_edge = np.asarray(leading_edge, dtype=float)
+    x, y, z = leading_edge.T
+    theta_s = flow_table["Theta (radians)"].iloc[-1]
     # The tolerance admits fitted curves; the velocity just behind the shock is
     # used for a point slightly outside it.
-    off_shock = np.degrees(np.abs(theta - rays[-1]).max())
+    off_shock = np.degrees(np.abs(np.arctan2(np.hypot(y, z), x) - theta_s).max())
     if off_shock > 0.1:
         raise ValueError(f"the leading edge strays {off_shock:.3f} deg from the "
-                         f"{np.degrees(rays[-1]):.3f} deg shock cone")
+                         f"{np.degrees(theta_s):.3f} deg shock cone")
+    return follow_streamlines(flow_table, leading_edge, x.max(), n_steps)
 
-    h = np.log(x.max() / x) / n_steps
-    x_steps = x[:, None] * np.exp(h[:, None] * np.arange(n_steps + 1))
-    x_steps[:, -1] = x.max()
-    thetas = [theta]
-    for _ in range(n_steps):
-        k1 = slope(theta)
-        k2 = slope(theta + 0.5 * h * k1)
-        k3 = slope(theta + 0.5 * h * k2)
-        k4 = slope(theta + h * k3)
-        theta = theta + h * (k1 + 2 * k2 + 2 * k3 + k4) / 6
-        thetas.append(theta)
 
-    scale = x_steps * np.tan(np.column_stack(thetas)) / radius[:, None]
-    return np.stack([x_steps, y[:, None] * scale, z[:, None] * scale], axis=-1)
+def _triangulate(sheets, both_sides):
+    """Triangles of (grid, axis, sign) sheets, whose outward normals have that sign along that axis."""
+    size = np.ptp(sheets[0][0][..., 0])
+    triangles = []
+    for grid, axis, sign in sheets:
+        a, b, c, d = grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:], grid[1:, :-1]
+        tri = np.concatenate([np.stack(t, axis=2).reshape(-1, 3, 3) for t in ((a, b, c), (a, c, d))])
+        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        flip = normals[:, axis] * sign < 0
+        tri[flip] = tri[flip][:, ::-1]
+        # The wingtip streamline of a sharp surface is a single point, and a
+        # leading edge may repeat a point, so some cells collapse.
+        triangles.append(tri[np.linalg.norm(normals, axis=1) > 1e-12 * size**2])
+    tri = np.concatenate(triangles)
+    return np.concatenate([tri, (tri * [1, 1, -1])[:, ::-1]]) if both_sides else tri
+
+
+def _write_stl(path, tri):
+    stl = mesh.Mesh(np.zeros(len(tri), dtype=mesh.Mesh.dtype))
+    stl.vectors[:] = tri
+    stl.save(str(path))
 
 
 @dataclass
-class StreamSurface:
-    """grid[i, j] is point j along the streamline from leading-edge point i."""
+class UpperSurface:
+    """
+    An upper surface shaped by an expansion, from hypyrider.upper_surface.
+
+    grid[i, j] is point j along the streamline from point i of
+    LowerSurface.upper_edge. M is the Mach number there, and spacing is the
+    distance between neighbouring streamlines, to any scale.
+    """
     grid: np.ndarray
-    outward_y: ClassVar[int] = -1  # sign of y on the outward normals
+    M: np.ndarray
+    spacing: np.ndarray
 
     def triangles(self, both_sides=False):
-        """(n, 3, 3) array of triangles with outward normals; empty ones are left out."""
-        a, b = self.grid[:-1, :-1], self.grid[:-1, 1:]
-        d, c = self.grid[1:, :-1], self.grid[1:, 1:]
-        tri = np.concatenate([np.stack(t, axis=2).reshape(-1, 3, 3) for t in ((a, b, c), (a, c, d))])
-
-        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-        flip = normals[:, 1] * self.outward_y < 0
-        tri[flip] = tri[flip][:, ::-1]
-
-        # The wingtip streamline is a single point, and a leading edge may
-        # repeat a point, so some cells collapse.
-        size = np.ptp(self.grid[..., 0])
-        tri = tri[np.linalg.norm(normals, axis=1) > 1e-12 * size**2]
-
-        if both_sides:
-            tri = np.concatenate([tri, (tri * [1, 1, -1])[:, ::-1]])
-        return tri
+        """(n, 3, 3) array of triangles with outward (+y) normals; empty ones are left out."""
+        return _triangulate([(self.grid, 1, 1)], both_sides)
 
     def write_stl(self, path, both_sides=False):
         """Writes a binary STL, which stores no length unit and only single precision."""
-        tri = self.triangles(both_sides)
-        stl = mesh.Mesh(np.zeros(len(tri), dtype=mesh.Mesh.dtype))
-        stl.vectors[:] = tri
-        stl.save(str(path))
+        _write_stl(path, self.triangles(both_sides))
+
+
+@dataclass
+class LowerSurface:
+    """
+    grid[i, j] is point j along the streamline from leading-edge point i. With
+    a blunt leading edge, edge[i, k] is point k around the edge, from the lower
+    surface to the upper surface. A sharp surface has no edge. Without an upper
+    surface, the vehicle has a freestream-aligned one.
+    """
+    grid: np.ndarray
+    flow_table: pd.DataFrame  # Taylor-Maccoll solution from cone to shock
+    edge: np.ndarray | None = None
+    edge_radius: np.ndarray | None = None  # one value per row of edge
+    upper: UpperSurface | None = None
+
+    @property
+    def upper_edge(self):
+        """Where the upper surface starts."""
+        return self.grid[:, 0] if self.edge is None else self.edge[:, -1]
+
+    def triangles(self, both_sides=False):
+        """
+        (n, 3, 3) array of triangles with outward normals: the lower surface,
+        then the blunt edge if there is one. Empty triangles are left out.
+        """
+        return _triangulate([(self.grid, 1, -1)] + ([] if self.edge is None else [(self.edge, 0, -1)]), both_sides)
+
+    def write_stl(self, path, both_sides=False):
+        """Writes a binary STL, which stores no length unit and only single precision."""
+        _write_stl(path, self.triangles(both_sides))
 
     def write_streamlines(self, path):
         """
@@ -120,11 +187,6 @@ class StreamSurface:
             for segment in lines + ends:
                 f.write(f"{len(segment)}\n")
                 f.writelines(f"{x}\t{y}\t{z}\n" for x, y, z in segment)
-
-
-@dataclass
-class LowerSurface(StreamSurface):
-    flow_table: pd.DataFrame  # Taylor-Maccoll solution from cone to shock
 
 
 def build_lower_surface(M1, gamma, theta_s, leading_edge, n_steps=50):

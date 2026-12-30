@@ -1,15 +1,18 @@
 """
 Lift, drag and size of a waverider at its design point.
 
-The lower surface comes from build_lower_surface(). The upper surface is either
+The lower surface comes from build_lower_surface(). The upper surface is
 freestream-aligned, running straight back from the leading edge at freestream
-pressure, or an expansion surface from build_expansion_surface(). The base is at
-freestream pressure, the usual assumption for comparing shapes, so it adds no
-drag. In flight the base pressure is lower, which favours a smaller base.
+pressure, unless add_expansion_surface() has shaped it. The base is at freestream pressure, the usual assumption for
+comparing shapes, so it adds no drag.
 
 Skin friction follows the reference temperature method. The turbulent law and
 the reference temperature are Eqs. (2.2) to (2.4) of Cockrell, NASA-TM-109739
 (1994); the laminar law is the Blasius solution. Both use local edge conditions.
+
+A blunt leading edge is treated as a swept cylinder. The flow along it is
+dropped, and modified Newtonian pressure uses the Mach number normal to it
+(Penland, NACA TN 3861, 1957). Its friction is left out.
 """
 from dataclasses import dataclass
 
@@ -17,7 +20,6 @@ import numpy as np
 
 from hypyrider.atmosphere import R_AIR, standard_atmosphere
 from hypyrider.oblique_shock_solver import ObliqueShockSolver
-from hypyrider.upper_surface import freestream_surface
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,12 @@ def viscosity(T):
     return 1.716e-5 * (T / 273.1)**1.5 * (273.1 + 110) / (T + 110)
 
 
+def reference_state(p, T, M, condition):
+    """Density and viscosity at the reference temperature, and the edge velocity."""
+    T_ref = T * (1 + 0.032 * M**2 + 0.58 * (condition.T_wall / T - 1))
+    return p / (R_AIR * T_ref), viscosity(T_ref), M * np.sqrt(condition.gamma * R_AIR * T)
+
+
 def _mean_shear(s_start, s_end, p, T, M, condition):
     """
     Mean wall shear stress (Pa) between two distances from the leading edge.
@@ -59,10 +67,8 @@ def _mean_shear(s_start, s_end, p, T, M, condition):
     The local law, tau ~ s^-n, is averaged exactly because it is singular at
     the leading edge.
     """
-    T_ref = T * (1 + 0.032 * M**2 + 0.58 * (condition.T_wall / T - 1))
-    rho_ref = p / (R_AIR * T_ref)
-    u = M * np.sqrt(condition.gamma * R_AIR * T)
-    unit_re = rho_ref * u / viscosity(T_ref)
+    rho_ref, mu_ref, u = reference_state(p, T, M, condition)
+    unit_re = rho_ref * u / mu_ref
 
     def mean(coefficient, n):
         power = (s_end**(1 - n) - s_start**(1 - n)) / ((1 - n) * (s_end - s_start))
@@ -70,6 +76,28 @@ def _mean_shear(s_start, s_end, p, T, M, condition):
 
     edge_re = p / (R_AIR * T) * u / viscosity(T) * 0.5 * (s_start + s_end)
     return np.where(edge_re < condition.transition_reynolds, mean(0.664, 0.5), mean(0.0592, 0.2))
+
+
+def stagnation_pressure_coefficient(M, gamma=1.4):
+    """(stagnation pressure behind a normal shock - p) / q, or without the shock below Mach 1."""
+    M = np.asarray(M, dtype=float)
+    M2 = np.maximum(M, 1)**2
+    behind_shock = (((gamma + 1)**2 * M2 / (4 * gamma * M2 - 2 * (gamma - 1)))**(gamma / (gamma - 1))
+                    * (1 - gamma + 2 * gamma * M2) / (gamma + 1))
+    ratio = np.where(M > 1, behind_shock, (1 + 0.5 * (gamma - 1) * M**2)**(gamma / (gamma - 1)))
+    return (ratio - 1) / (0.5 * gamma * M**2)
+
+
+def _edge_force(edge, condition):
+    """Pressure force vector, over q, on a blunt leading edge."""
+    area, _, _ = _cells(edge)
+    area = area * -np.sign(area[..., 0].sum())
+    along = np.diff(edge, axis=0)
+    along = 0.5 * (along[:, :-1] + along[:, 1:])
+    cos_sweep = np.sqrt(1 - (along[..., 0] / np.linalg.norm(along, axis=-1))**2)
+    facing = np.maximum(-area[..., 0] / np.linalg.norm(area, axis=-1), 0)
+    Cp = stagnation_pressure_coefficient(condition.M * cos_sweep, condition.gamma) * facing**2
+    return -np.sum(Cp[..., None] * area, axis=(0, 1))
 
 
 def _cells(grid):
@@ -80,67 +108,96 @@ def _cells(grid):
     return 0.5 * np.cross(c - a, d - b), 0.25 * (a + b + c + d), stream / np.where(length > 0, length, 1)
 
 
-def _friction_force(grid, area, stream, p, T, M, condition):
-    """Friction force vector on a surface, given edge conditions per cell."""
+def _distance(grid):
+    """Distance from the leading edge to each cell boundary, along the middle of each strip of cells."""
     steps = np.linalg.norm(np.diff(grid, axis=1), axis=-1)
     s = np.cumsum(np.pad(steps, ((0, 0), (1, 0))), axis=1)
-    s = 0.5 * (s[:-1] + s[1:])  # along the middle of each strip of cells
+    return 0.5 * (s[:-1] + s[1:])
+
+
+def _friction_force(grid, area, stream, p, T, M, condition):
+    """Friction force vector on a surface, given edge conditions per cell."""
+    s = _distance(grid)
     tau = _mean_shear(s[:, :-1], s[:, 1:], p, T, M, condition)
     return np.sum((tau * np.linalg.norm(area, axis=-1))[..., None] * stream, axis=(0, 1))
 
 
-def analyze(surface, condition, upper=None):
+def upper_grid(surface):
+    """Grid of the upper surface. A freestream-aligned one has as many cells as the lower surface."""
+    if surface.upper is not None:
+        return surface.upper.grid
+    lower, start = surface.grid, surface.upper_edge
+    x_base = lower[0, -1, 0]
+    chord = x_base - lower[:, :1, 0]
+    along = np.divide(lower[..., 0] - lower[:, :1, 0], chord, out=np.zeros(lower.shape[:2]), where=chord > 0)
+    upper = np.repeat(start[:, None], lower.shape[1], axis=1)
+    upper[..., 0] += along * (x_base - start[:, :1])
+    return upper
+
+
+def lower_edge_conditions(surface, points, condition):
+    """Pressure (Pa), temperature (K) and Mach number at points on the lower surface, from the ray angle."""
+    table = surface.flow_table
+    rays = table["Theta (radians)"].values
+    ray = np.arctan2(np.hypot(points[..., 1], points[..., 2]), points[..., 0])
+    shock = ObliqueShockSolver(condition.gamma).calculate_post_shock_conditions(condition.M, rays[-1])
+
+    def behind_shock(ratio):
+        return np.interp(ray, rays, table[ratio]) / table[ratio].iloc[-1]
+
+    return (condition.p * shock["P2_P1"] * behind_shock("P/P0"),
+            condition.T * shock["T2_T1"] * behind_shock("T/T0"),
+            np.interp(ray, rays, table["Mach"]))
+
+
+def upper_edge_conditions(surface, condition):
+    """Pressure (Pa), temperature (K) and Mach number in each cell of the upper surface, at the design point."""
+    shape, gamma = tuple(n - 1 for n in surface.grid.shape[:2]), condition.gamma
+    if surface.upper is None:
+        return tuple(np.full(shape, value) for value in (condition.p, condition.T, condition.M))
+    nodes = surface.upper.M
+    if not np.allclose(nodes[:, 0], condition.M):
+        raise ValueError(f"the upper surface was built for Mach {nodes[0, 0]:g}, not {condition.M:g}")
+    M = 0.25 * (nodes[:-1, :-1] + nodes[:-1, 1:] + nodes[1:, :-1] + nodes[1:, 1:])
+    T_ratio = (1 + 0.5 * (gamma - 1) * condition.M**2) / (1 + 0.5 * (gamma - 1) * M**2)
+    return condition.p * T_ratio**(gamma / (gamma - 1)), condition.T * T_ratio, M
+
+
+def analyze(surface, condition):
     """
     Forces and size of the whole vehicle, both halves included.
 
     Parameters
     ----------
     surface : LowerSurface
-        From build_lower_surface(), in metres, for the same Mach number and
-        gamma as the condition. The leading edge must start at z = 0.
+        From build_lower_surface() or blunt_leading_edge(), in metres, for the
+        same Mach number and gamma as the condition. The leading edge must
+        start at z = 0. With an upper surface from add_expansion_surface(),
+        that one is used.
     condition : FlightCondition
-    upper : UpperSurface
-        From build_expansion_surface(), for the same lower surface, Mach number
-        and gamma. Leave out for a freestream-aligned upper surface.
 
     Returns
     -------
     dict of float
-        CL, CD, CD_pressure, CD_friction, L_D (on planform area); length, span,
+        CL, CD, CD_pressure, CD_friction, L_D (on planform area); CD_edge, the
+        part of CD_pressure on a blunt leading edge; length, span,
         thickness (at the base, on the centreline), planform_area, wetted_area
         (without the base), base_area, volume, and volumetric_efficiency =
         volume^(2/3) / planform_area.
     """
     lower = surface.grid
-    leading_edge = lower[:, 0]
-    if abs(leading_edge[0, 2]) > 1e-9 * lower[-1, -1, 0]:
+    upper_edge, x_base = surface.upper_edge, lower[0, -1, 0]
+    if abs(lower[0, 0, 2]) > 1e-9 * x_base:
         raise ValueError("the leading edge must start on the centreline, z = 0")
-    if upper is None:
-        upper = freestream_surface(surface, condition.M)
-    upper_M = upper.cell_mach()
-    upper_T = condition.T * (1 + 0.5 * (condition.gamma - 1) * condition.M**2) / (
-        1 + 0.5 * (condition.gamma - 1) * upper_M**2)
-    upper_p = condition.p * (upper_T / condition.T)**(condition.gamma / (condition.gamma - 1))
-    upper = upper.grid
+    upper = upper_grid(surface)
 
     lower_area, lower_centre, lower_stream = _cells(lower)
     upper_area, upper_centre, upper_stream = _cells(upper)
     lower_area = lower_area * -np.sign(lower_area[..., 1:2].sum())
     upper_area = upper_area * np.sign(upper_area[..., 1:2].sum())
 
-    # Edge conditions on the lower surface, from the ray angle
-    table = surface.flow_table
-    rays = table["Theta (radians)"].values
-    ray = np.arctan2(np.hypot(lower_centre[..., 1], lower_centre[..., 2]), lower_centre[..., 0])
-    shock = ObliqueShockSolver(condition.gamma).calculate_post_shock_conditions(condition.M, rays[-1])
-
-    def behind_shock(ratio):
-        return np.interp(ray, rays, table[ratio]) / table[ratio].iloc[-1]
-
-    p = condition.p * shock["P2_P1"] * behind_shock("P/P0")
-    T = condition.T * shock["T2_T1"] * behind_shock("T/T0")
-    M = np.interp(ray, rays, table["Mach"])
-
+    p, T, M = lower_edge_conditions(surface, lower_centre, condition)
+    upper_p, upper_T, upper_M = upper_edge_conditions(surface, condition)
     pressure = -np.sum((p - condition.p)[..., None] * lower_area
                        + (upper_p - condition.p)[..., None] * upper_area, axis=(0, 1))
     friction = (_friction_force(lower, lower_area, lower_stream, p, T, M, condition)
@@ -150,16 +207,25 @@ def analyze(surface, condition, upper=None):
     base = np.stack([lower[:, -1], upper[:, -1]], axis=1)
     base_area, base_centre, _ = _cells(base)
     base_area = np.abs(base_area)  # points along +x
-    volume = 2 / 3 * sum(np.sum(area * centre) for area, centre in (
-        (lower_area, lower_centre), (upper_area, upper_centre), (base_area * [1, 0, 0], base_centre)))
-
+    faces = [(lower_area, lower_centre), (upper_area, upper_centre), (base_area * [1, 0, 0], base_centre)]
     planform = 2 * upper_area[..., 1].sum()
     wetted = 2 * (np.linalg.norm(lower_area, axis=-1).sum() + np.linalg.norm(upper_area, axis=-1).sum())
+    edge_force = np.zeros(3)
+    if surface.edge is not None:
+        edge_area, edge_centre, _ = _cells(surface.edge)
+        edge_area = edge_area * -np.sign(edge_area[..., 0].sum())
+        faces.append((edge_area, edge_centre))  # the flat wingtip lies in a plane through the axis and adds nothing
+        planform += 2 * np.maximum(edge_area[..., 1], 0).sum()
+        wetted += 2 * np.linalg.norm(edge_area, axis=-1).sum()
+        edge_force = _edge_force(surface.edge, condition) * condition.dynamic_pressure
+        pressure = pressure + edge_force
+    volume = 2 / 3 * sum(np.sum(area * centre) for area, centre in faces)
+    outline = np.concatenate([lower.reshape(-1, 3), upper_edge] + ([] if surface.edge is None else [*surface.edge]))
     scale = 2 / (condition.dynamic_pressure * planform)
     CD_pressure, CD_friction = pressure[0] * scale, friction[0] * scale
     CL, CD = (pressure[1] + friction[1]) * scale, CD_pressure + CD_friction
     return {"CL": CL, "CD": CD, "CD_pressure": CD_pressure, "CD_friction": CD_friction, "L_D": CL / CD,
-            "length": np.ptp(lower[..., 0]), "span": 2 * leading_edge[:, 2].max(),
+            "CD_edge": edge_force[0] * scale, "length": np.ptp(outline[:, 0]), "span": 2 * outline[:, 2].max(),
             "thickness": base[0, 1, 1] - base[0, 0, 1], "planform_area": planform, "wetted_area": wetted,
             "base_area": 2 * base_area[..., 0].sum(),
             "volume": volume, "volumetric_efficiency": volume**(2 / 3) / planform}

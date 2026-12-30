@@ -75,4 +75,14 @@ def test_expansion_upper_surface_is_worth_having_for_the_same_bulk():
     assert expansion.shape[5] > 0.1
     assert expansion.performance["volumetric_efficiency"] > 0.1498
     assert expansion.performance["L_D"] > straight.performance["L_D"]
-    assert np.allclose(expansion.upper.grid[:, 0], expansion.surface.grid[:, 0])
+    assert np.allclose(expansion.surface.upper.grid[:, 0], expansion.surface.grid[:, 0])
+
+
+def test_expansion_with_a_blunt_edge():
+    condition = FlightCondition.at_altitude(8.0, 30000)
+    best = optimize_waverider(condition, np.radians(7), 10.0, starts=[START], **QUICK, edge_radius=0.005,
+                              expansion=True,
+                              limits={"volumetric_efficiency": (0.15, None), "span_to_length": (None, 0.8)})
+    assert best.surface.edge is not None and best.surface.upper is not None
+    assert best.performance["CD_edge"] > 0
+    assert best.performance["volumetric_efficiency"] > 0.1498

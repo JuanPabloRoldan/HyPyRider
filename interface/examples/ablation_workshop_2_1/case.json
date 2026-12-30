@@ -1,0 +1,9 @@
+{
+  "schema_version": "0.1",
+  "source": "Ablation Test-Case Series 2, 5th Ablation Workshop, 2012, AW05-051, Table 1, case 2.1",
+  "commit": "none",
+  "gas_model": "not stated in the source",
+  "heating_method": "prescribed",
+  "frame": "One-dimensional sample, 0.05 m thick, heated on the side facing -y",
+  "notes": "Film coefficient, enthalpy and pressure are as printed in Table 1. The source does not state its enthalpy datum, so h = 0 at 298.15 K is our assumption. Radiation is not mentioned for the heating and is set to 0. The table starts and ends with no flow."
+}

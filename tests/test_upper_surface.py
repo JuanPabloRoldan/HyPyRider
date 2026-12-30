@@ -1,10 +1,15 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from hypyrider.aerodynamics import FlightCondition, analyze
+from hypyrider.aerotherm_export import design_point_trajectory, export_case
+from hypyrider.blunt_leading_edge import blunt_leading_edge
+from hypyrider.heating import heating
 from hypyrider.leading_edge import leading_edge_from_planform
+from hypyrider.off_design_flow import OffDesignFlow
 from hypyrider.optimizer import STARTS, leading_edge_from_shape
-from hypyrider.upper_surface import ExpansionFlow, build_expansion_surface, freestream_surface, overlap
+from hypyrider.upper_surface import ExpansionFlow, add_expansion_surface, overlap
 from hypyrider.waverider_geometry import build_lower_surface
 
 M, GAMMA, THETA_S = 8.0, 1.4, np.radians(14)
@@ -68,7 +73,7 @@ def test_pressure_forces_match_the_momentum_of_the_flow_leaving():
     """
     lower = lower_surface(81, 80)
     depth = 1.5
-    upper = build_expansion_surface(lower, M, GAMMA, 0.4, axis_depth=depth, n_characteristics=80)
+    vehicle = add_expansion_surface(lower, M, GAMMA, 0.4, axis_depth=depth, n_characteristics=80)
     leading_edge = lower.grid[:, 0]
     axis = leading_edge[0, 1] - depth
     radius = np.hypot(leading_edge[:, 1] - axis, leading_edge[:, 2])
@@ -97,7 +102,7 @@ def test_pressure_forces_match_the_momentum_of_the_flow_leaving():
     drag = 2 * np.trapezoid(over_base(lambda p, rho, u, v: rho * u * (M - u) - (p - 1)), azimuth)
     lift = 2 * np.trapezoid(over_base(lambda p, rho, u, v: -rho * u * v) * np.cos(azimuth), azimuth)
 
-    expansion, straight = analyze(lower, INVISCID, upper), analyze(lower, INVISCID)
+    expansion, straight = analyze(vehicle, INVISCID), analyze(lower, INVISCID)
     scale = 0.7 * M**2 * straight["planform_area"]
     assert np.isclose(expansion["planform_area"], straight["planform_area"], rtol=1e-3)
     assert np.isclose((expansion["CD"] - straight["CD"]) * scale, drag, rtol=0.01)
@@ -106,16 +111,16 @@ def test_pressure_forces_match_the_momentum_of_the_flow_leaving():
 
 def test_volume_matches_cross_sections():
     lower = lower_surface(161, 160)
-    upper = build_expansion_surface(lower, M, GAMMA, 0.4, n_characteristics=80)
+    vehicle = add_expansion_surface(lower, M, GAMMA, 0.4, n_characteristics=80)
     x = lower.grid[..., 0]
     cuts, areas = np.linspace(x.min(), x.max(), 201), []
     for cut in cuts:
         rows = np.flatnonzero(x[:, 0] <= cut)
-        (y_low, z_low), (y_up, z_up) = (
-            np.array([[np.interp(cut, x[i], s.grid[i, :, c]) for i in rows] for c in (1, 2)]) for s in (lower, upper))
+        (y_low, z_low), (y_up, z_up) = (np.array([[np.interp(cut, x[i], grid[i, :, c]) for i in rows] for c in (1, 2)])
+                                        for grid in (lower.grid, vehicle.upper.grid))
         y, z = np.append(y_low, y_up[::-1]), np.append(z_low, z_up[::-1])
         areas.append(0.5 * abs(y @ np.roll(z, 1) - z @ np.roll(y, 1)))
-    volume = analyze(lower, INVISCID, upper)["volume"]
+    volume = analyze(vehicle, INVISCID)["volume"]
     assert np.isclose(volume, 2 * np.trapezoid(areas, cuts), rtol=2e-3)
     assert volume < analyze(lower, INVISCID)["volume"]
 
@@ -124,33 +129,33 @@ def test_volume_matches_cross_sections():
 def test_leading_edge_is_never_behind_the_first_mach_cone(shape):
     points, _ = leading_edge_from_shape(shape, THETA_S, 10.0)
     lower = build_lower_surface(M, GAMMA, THETA_S, points, 25)
-    upper = build_expansion_surface(lower, M, GAMMA, 0.15)
-    assert np.allclose(upper.grid[:, 0], points)
-    assert np.allclose(upper.M[:, 0], M)
-    assert upper.M.max() > M + 0.1
-    assert np.all(np.diff(upper.M, axis=1)[0] >= 0)
-    assert overlap(lower, upper) < 1e-3
+    vehicle = add_expansion_surface(lower, M, GAMMA, 0.15)
+    assert np.allclose(vehicle.upper.grid[:, 0], points)
+    assert np.allclose(vehicle.upper.M[:, 0], M)
+    assert vehicle.upper.M.max() > M + 0.1
+    assert np.all(np.diff(vehicle.upper.M, axis=1)[0] >= 0)
+    assert overlap(vehicle) < 1e-3
 
 
 def test_drop_sets_the_base_thickness_and_goes_smoothly_to_zero():
     points, _ = leading_edge_from_shape(STARTS[2], THETA_S, 10.0)
     lower = build_lower_surface(M, GAMMA, THETA_S, points, 25)
     straight = analyze(lower, INVISCID)
-    half = analyze(lower, INVISCID, build_expansion_surface(lower, M, GAMMA, 0.4))
+    half = analyze(add_expansion_surface(lower, M, GAMMA, 0.4), INVISCID)
     assert np.isclose(half["thickness"], 0.6 * straight["thickness"], rtol=1e-3)
-    tiny = analyze(lower, INVISCID, build_expansion_surface(lower, M, GAMMA, 1e-6))
+    tiny = analyze(add_expansion_surface(lower, M, GAMMA, 1e-6), INVISCID)
     assert np.isclose(tiny["L_D"], straight["L_D"], rtol=1e-5)
-    assert np.array_equal(build_expansion_surface(lower, M, GAMMA, 0).grid, freestream_surface(lower, M).grid)
+    assert add_expansion_surface(lower, M, GAMMA, 0).upper is None
 
 
 @pytest.mark.parametrize("drop", [-0.1, 0.99, 5])
 def test_impossible_drops_raise(drop):
     with pytest.raises(ValueError):
-        build_expansion_surface(lower_surface(), M, GAMMA, drop)
+        add_expansion_surface(lower_surface(), M, GAMMA, drop)
 
 
 def test_triangles_face_up():
-    a, b, c = np.moveaxis(build_expansion_surface(lower_surface(), M, GAMMA, 0.3).triangles(both_sides=True), 1, 0)
+    a, b, c = np.moveaxis(add_expansion_surface(lower_surface(), M, GAMMA, 0.3).upper.triangles(both_sides=True), 1, 0)
     assert np.all(np.cross(b - a, c - a)[:, 1] > 0)
 
 
@@ -161,10 +166,85 @@ def test_a_mesh_that_ends_early_is_refused():
     lower = build_lower_surface(M, GAMMA, theta_s, points, 25)
     for drop in np.linspace(0.9, 1.1, 9):
         try:
-            upper = build_expansion_surface(lower, M, GAMMA, drop, n_characteristics=20)
+            vehicle = add_expansion_surface(lower, M, GAMMA, drop, n_characteristics=20)
         except ValueError:
             continue
-        assert np.all(np.hypot(*np.moveaxis(upper.grid[..., 1:], -1, 0)) <= 1.001 * np.abs(points[:, 1:]).max() * 2)
-        assert 5 < analyze(lower, INVISCID, upper)["L_D"] < 50
+        assert np.abs(vehicle.upper.grid[..., 1:]).max() < 1.001 * np.abs(points[:, 1:]).max()
+        assert 5 < analyze(vehicle, INVISCID)["L_D"] < 50
     with pytest.raises(ValueError):
-        build_expansion_surface(lower, M, GAMMA, 1.05, n_characteristics=20)
+        add_expansion_surface(lower, M, GAMMA, 1.05, n_characteristics=20)
+
+
+def blunt_vehicle(drop, radius=0.005):
+    return add_expansion_surface(blunt_leading_edge(lower_surface(81, 40), radius), M, GAMMA, drop)
+
+
+def test_it_joins_a_blunt_leading_edge():
+    blunt = blunt_vehicle(0.3)
+    assert np.allclose(blunt.upper.grid[:, 0], blunt.edge[:, -1], atol=1e-12)
+    assert np.allclose(blunt.upper.M[:, 0], M)
+    # No kink: the surface leaves the cylinder along the freestream
+    first = blunt.upper.grid[:-1, 1] - blunt.upper.grid[:-1, 0]
+    assert np.all(np.abs(first[:, 1:]) < 0.02 * first[:, :1])
+
+
+def test_a_tiny_radius_returns_the_sharp_expansion_vehicle():
+    sharp = analyze(add_expansion_surface(lower_surface(81, 40), M, GAMMA, 0.3), INVISCID)
+    blunt = analyze(blunt_vehicle(0.3, 1e-7), INVISCID)
+    for name in ("CL", "CD", "planform_area", "volume", "base_area"):
+        assert np.isclose(blunt[name], sharp[name], rtol=1e-3), name
+
+
+def test_blunt_edge_and_expansion_change_the_forces_independently():
+    """The edge drag does not depend on the upper surface, and the other forces barely depend on the edge."""
+    straight, expansion = (analyze(blunt_vehicle(drop), INVISCID) for drop in (0, 0.3))
+    assert np.isclose(straight["CD_edge"], expansion["CD_edge"], rtol=1e-3)
+    sharp = [analyze(add_expansion_surface(lower_surface(81, 40), M, GAMMA, drop), INVISCID) for drop in (0, 0.3)]
+    assert np.isclose(expansion["CL"] - straight["CL"], sharp[1]["CL"] - sharp[0]["CL"], rtol=0.05)
+
+
+def test_volume_of_a_blunt_expansion_vehicle_closes():
+    blunt = blunt_vehicle(0.3)
+    volume = analyze(blunt, INVISCID)["volume"]
+    lost = analyze(blunt_vehicle(0), INVISCID)["volume"] - volume
+    # The same loss from the area between the two upper surfaces, column by column
+    grid = blunt.upper.grid
+    x, z = grid[..., 0], grid[..., 2]
+    cell = 0.5 * np.abs((x[1:, 1:] - x[:-1, :-1]) * (z[1:, :-1] - z[:-1, 1:])
+                        - (x[1:, :-1] - x[:-1, 1:]) * (z[1:, 1:] - z[:-1, :-1]))
+    y_edge = np.interp(z, blunt.edge[:, -1, 2], blunt.edge[:, -1, 1])
+    drop = y_edge - grid[..., 1]
+    mean = 0.25 * (drop[:-1, :-1] + drop[:-1, 1:] + drop[1:, :-1] + drop[1:, 1:])
+    assert np.isclose(lost, 2 * np.sum(mean * cell), rtol=0.01)
+
+
+def test_rounding_the_edge_afterwards_is_refused():
+    with pytest.raises(ValueError, match="first"):
+        blunt_leading_edge(add_expansion_surface(lower_surface(), M, GAMMA, 0.3), 0.005)
+
+
+def test_heating_uses_the_flow_on_the_expansion_surface():
+    condition = FlightCondition.at_altitude(M, 30000)
+    straight, expansion = (heating(blunt_vehicle(drop), condition) for drop in (0, 0.3))
+    for region in ("lower", "leading_edge", "nose"):
+        a, b = (t[t["region"] == region].reset_index(drop=True) for t in (straight, expansion))
+        pd.testing.assert_frame_equal(a, b)
+    a, b = (t[t["region"] == "upper"].reset_index(drop=True) for t in (straight, expansion))
+    assert b["p_w_Pa"].min() < 0.9 * condition.p and b["p_w_Pa"].max() <= 1.0001 * condition.p
+    last = b["cell"] == b["cell"].max()
+    assert np.all(b["CH0_kg_m2_s"][last & (b["strip"] < 40)] < 0.95 * a["CH0_kg_m2_s"][last & (b["strip"] < 40)].values)
+
+
+def test_the_design_point_is_enforced():
+    vehicle = blunt_vehicle(0.3)
+    for use in (analyze, heating):
+        with pytest.raises(ValueError, match="built for Mach 8"):
+            use(vehicle, FlightCondition.at_altitude(7.0, 30000))
+    with pytest.raises(ValueError, match="off-design"):
+        heating(vehicle, FlightCondition.at_altitude(M, 30000), flow=OffDesignFlow(M, GAMMA, THETA_S))
+
+
+def test_export_of_an_expansion_vehicle_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="off-design"):
+        export_case(tmp_path / "case", blunt_vehicle(0.3), M, design_point_trajectory(M, 30000, 10.0))
+    assert not (tmp_path / "case" / "heating.csv").exists()

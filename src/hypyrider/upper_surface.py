@@ -1,9 +1,9 @@
 """
-Upper surfaces: freestream-aligned, or shaped so that the flow over it expands.
+Upper surfaces shaped so that the flow over them expands.
 
     lower = build_lower_surface(M1=8, gamma=1.4, theta_s=theta_s, leading_edge=points)
-    upper = build_expansion_surface(lower, M=8, gamma=1.4, drop=0.3)
-    performance = analyze(lower, condition, upper)
+    vehicle = add_expansion_surface(lower, M=8, gamma=1.4, drop=0.3)
+    performance = analyze(vehicle, condition)
 
 The expansion surface is made of streamlines of the flow over a round afterbody:
 a cylinder along the freestream that starts to shrink as a parabola,
@@ -13,17 +13,18 @@ a cylinder along the freestream that starts to shrink as a parabola,
 Its axis lies below the vehicle. The flow is undisturbed ahead of the Mach cone
 from the start of the parabola, so the leading edge must stay ahead of that cone
 everywhere. Then the upper surface leaves the lower-surface design unchanged.
+With a blunt leading edge, the surface starts where the cylinder ends.
 """
 import warnings
-from dataclasses import dataclass
-from typing import ClassVar
+from dataclasses import replace
 
 import numpy as np
 
+from hypyrider.aerodynamics import upper_grid
 from hypyrider.mach_cone_vertex import mach_cone_vertex
 from hypyrider.moc_solver import AxisymMoC
 from hypyrider.point import Point
-from hypyrider.waverider_geometry import StreamSurface
+from hypyrider.waverider_geometry import UpperSurface
 
 
 class ExpansionFlow:
@@ -185,24 +186,6 @@ class ExpansionFlow:
         return r, M
 
 
-@dataclass
-class UpperSurface(StreamSurface):
-    """The upper surface, on the same leading edge and x stations as the lower one."""
-    M: np.ndarray  # Mach number at the grid points
-    outward_y: ClassVar[int] = 1
-
-    def cell_mach(self):
-        """Mach number at the centre of each cell."""
-        return 0.25 * (self.M[:-1, :-1] + self.M[:-1, 1:] + self.M[1:, :-1] + self.M[1:, 1:])
-
-
-def freestream_surface(lower, M):
-    """Upper surface that runs straight back from the leading edge of a lower surface."""
-    grid = lower.grid.copy()
-    grid[..., 1:] = lower.grid[:, :1, 1:]
-    return UpperSurface(grid, np.full(grid.shape[:2], float(M)))
-
-
 def expansion_axis_depth(leading_edge, M):
     """
     Distance of the expansion axis below the nose that puts both the nose and
@@ -216,14 +199,14 @@ def expansion_axis_depth(leading_edge, M):
     return min(leading_edge[0, 1] - mach_cone_vertex(leading_edge, M)[1], 10 * length)
 
 
-def build_expansion_surface(lower, M, gamma, drop, axis_depth=None, n_characteristics=40):
+def add_expansion_surface(surface, M, gamma, drop, axis_depth=None, n_characteristics=40):
     """
-    Upper surface shaped by an expansion that starts as far forward as it can.
+    Gives a vehicle an upper surface shaped by an expansion that starts as far forward as it can.
 
     Parameters
     ----------
-    lower : LowerSurface
-        From build_lower_surface(), with its leading edge starting at z = 0.
+    surface : LowerSurface
+        From build_lower_surface() or blunt_leading_edge(), starting at z = 0.
     M, gamma : float
         Design Mach number and specific heat ratio, as for the lower surface.
     drop : float
@@ -240,18 +223,21 @@ def build_expansion_surface(lower, M, gamma, drop, axis_depth=None, n_characteri
 
     Returns
     -------
-    UpperSurface
+    LowerSurface
+        The same vehicle with its upper surface in .upper.
 
     Raises
     ------
     ValueError
         If the flow cannot follow the surface, or it would cross the lower surface.
     """
-    leading_edge = lower.grid[:, 0]
-    if abs(leading_edge[0, 2]) > 1e-9 * lower.grid[-1, -1, 0]:
+    surface = replace(surface, upper=None)
+    leading_edge = surface.upper_edge
+    x_base = surface.grid[0, -1, 0]
+    if abs(leading_edge[0, 2]) > 1e-9 * x_base:
         raise ValueError("the leading edge must start on the centreline, z = 0")
     if drop == 0:
-        return freestream_surface(lower, M)
+        return surface
     depth = expansion_axis_depth(leading_edge, M) if axis_depth is None else axis_depth
     if not depth > 0:
         raise ValueError("the leading edge is too narrow for an expansion at this Mach number")
@@ -262,30 +248,34 @@ def build_expansion_surface(lower, M, gamma, drop, axis_depth=None, n_characteri
     cylinder = radius.min()
     # Start where the Mach cone touches the leading edge, so that no point is behind it
     start = np.max(leading_edge[:, 0] - (radius - cylinder) * np.sqrt(M**2 - 1))
-    thickness = leading_edge[0, 1] - lower.grid[0, -1, 1]
-    flow = ExpansionFlow(M, gamma, cylinder, drop * thickness, lower.grid[0, -1, 0] - start, n_characteristics)
+    thickness = leading_edge[0, 1] - surface.grid[0, -1, 1]
+    flow = ExpansionFlow(M, gamma, cylinder, drop * thickness, x_base - start, n_characteristics)
 
-    x = lower.grid[..., 0]
+    x = upper_grid(surface)[..., 0]
     r, mach = flow.streamlines(radius, x - start)
     scale = r / radius[:, None]
-    upper = UpperSurface(np.stack([x, axis + height[:, None] * scale, z[:, None] * scale], axis=-1), mach)
-    if overlap(lower, upper) > 1e-4 * np.ptp(x):
+    grid = np.stack([x, axis + height[:, None] * scale, z[:, None] * scale], axis=-1)
+    # The streamlines stay in planes through the axis, so their spacing follows the radius
+    vehicle = replace(surface, upper=UpperSurface(grid, mach, r))
+    if overlap(vehicle) > 1e-4 * np.ptp(x):
         raise ValueError("the upper surface crosses the lower one; reduce the drop")
-    return upper
+    return vehicle
 
 
-def overlap(lower, upper, stations=(0.25, 0.5, 0.75, 1.0)):
+def overlap(surface, stations=(0.25, 0.5, 0.75, 1.0)):
     """
     Largest distance by which the upper surface lies below the lower one.
 
     Compares cross-sections at fractions of the length; 0 if they do not cross.
     """
-    x = lower.grid[..., 0]
+    def section(grid, cut):
+        rows = [line for line in grid if line[0, 0] <= cut]
+        return np.array([[np.interp(cut, line[:, 0], line[:, c]) for line in rows] for c in (1, 2)])
+
+    lower, upper = surface.grid, upper_grid(surface)
+    first, last = lower[0, 0, 0], lower[0, -1, 0]
     worst = 0.0
-    for cut in x[0, 0] + np.asarray(stations) * (x[0, -1] - x[0, 0]):
-        rows = np.flatnonzero(x[:, 0] <= cut)
-        sections = [np.array([[np.interp(cut, x[i], surface.grid[i, :, c]) for i in rows] for c in (1, 2)])
-                    for surface in (lower, upper)]
-        (y_low, z_low), (y_up, z_up) = sections
+    for cut in first + np.asarray(stations) * (last - first):
+        (y_low, z_low), (y_up, z_up) = section(lower, cut), section(upper, cut)
         worst = max(worst, np.max(np.interp(z_up, z_low, y_low) - y_up))
     return worst

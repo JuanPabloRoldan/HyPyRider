@@ -24,4 +24,5 @@ print("L/D from each starting shape:", *(f"{-cost:.4f}" for cost in best.starts)
 out = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs")
 out.mkdir(exist_ok=True)
 best.surface.write_stl(out / "optimized_lower_surface.stl", both_sides=True)
-best.upper.write_stl(out / "optimized_upper_surface.stl", both_sides=True)
+if best.surface.upper is not None:
+    best.surface.upper.write_stl(out / "optimized_upper_surface.stl", both_sides=True)

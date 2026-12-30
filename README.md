@@ -13,16 +13,22 @@ HyPyRider (**Hy**personic **Py**thon wave**Rider** design tool) builds waverider
 | Lower-surface flow at other Mach numbers and incidence (estimate) | `off_design_flow` | NASA SP-3004 cone tables, oblique shock |
 | Lift, drag with skin friction, volume and areas of the whole vehicle | `aerodynamics` | Momentum balance, flat-plate friction laws |
 | Upper surface shaped by an expansion, as an option | `upper_surface` | Parabolic boattail of NACA TN 2972, Prandtl-Meyer flow, mass and momentum balance |
+| Blunt leading edge of a given radius: shape, lift and drag | `blunt_leading_edge`, `aerodynamics` | Closed-form cylinder forces, cylinder tests at Mach 6.86 (NACA TN 3861), blunt waveriders from a NASA design code |
+| Heating of the surfaces, the blunt edge and the nose: film coefficient and recovery enthalpy | `heating` | Cone tests at Mach 10.6, the Reentry F flight at Mach 20, swept-cylinder tests at Mach 4 and 8, exact boundary-layer solutions (NACA Report 1379), a NASA waverider design code |
+| Heating along a trajectory, written as a folder for a heat-shield code | `aerotherm_export` | The interface validator, and a cone at up to 15 degrees incidence (NASA TN D-5450) |
 | Shape optimization within limits (Nelder-Mead) | `optimizer` | CFD of a published Mach 4 waverider, two NASA design codes at Mach 5 to 25, and a global search |
 | 1976 standard atmosphere to 86 km | `atmosphere` | The standard's own tables |
 | Trajectories, given or integrated | `trajectory` | Allen and Eggers, NACA TR-1381 |
 | Axisymmetric method of characteristics | `moc_solver`, `moc_mesh`, `point` | Exact conical flow, then the checks of `upper_surface` |
 | Mach cone through the nose and wingtip | `mach_cone_vertex` | Its definition |
+| Busemann inlet: wall and flow between two Mach numbers (inviscid, standalone) | `busemann_inlet` | NASA flowfield tables, published recoveries, conservation laws, a separate Euler solution |
+| Inlet starting limits, and friction losses in a Busemann inlet (turbulent, estimate) | `inlet_performance` | NACA wind-tunnel starting data, one published Mach 8 Navier-Stokes solution |
+| Steady supersonic flow through an axisymmetric duct | `duct_march` | NASA CFD of a Mach 4 inlet, the Busemann solution |
 | Velocity interpolation on a body-fitted grid | `metric_derivative_solver` | Its two methods agree |
 
 Limit the size when you optimize. Lift-to-drag ratio alone barely depends on span, so without limits, shapes of very different span come out within 2% of each other (checked at Mach 8).
 
-The upper surface is freestream-aligned unless you ask for an expansion surface with `optimize_waverider(..., expansion=True)` or `build_expansion_surface()`. For a 10 m vehicle at Mach 8 and 30 km (7 degree cone, turbulent, span at most 0.8 lengths), the optimizer finds:
+The upper surface is freestream-aligned unless you ask for an expansion surface with `optimize_waverider(..., expansion=True)` or `add_expansion_surface()`. For a 10 m vehicle at Mach 8 and 30 km (7 degree cone, turbulent, span at most 0.8 lengths), the optimizer finds:
 
 | Limit | L/D, freestream-aligned | L/D, expansion |
 | --- | --- | --- |
@@ -32,7 +38,23 @@ The upper surface is freestream-aligned unless you ask for an expansion surface 
 
 These are inviscid design-point flows plus flat-plate friction, with the base at freestream pressure. No published result for a whole waverider with an expansion upper surface has been compared yet. An expansion surface makes the vehicle thin, so limit `thickness` or `volume` too.
 
-Not there yet: blunt leading edges and heating.
+A real leading edge needs a radius: pass `edge_radius` (metres) to `optimize_waverider`, or call `blunt_leading_edge` on a surface. Its drag comes out about 5% below measured cylinders. The edge is assumed not to disturb the rest of the lower surface, so keep the radius much smaller than the vehicle is thick.
+
+`heating(surface, condition)` returns one row per cell with a film coefficient and a recovery enthalpy, so a heat-shield code can apply its own wall temperature: `q = CH0 (h_r - h_w)`. Against measurements:
+
+| Where | Flow | Ours compared with measured |
+| --- | --- | --- |
+| Surfaces | Laminar | -6 to +13% (wind tunnel), 9 to 25% low (flight) |
+| Surfaces | Turbulent | 0 to 13% low (flight, assumed 700 K wall) |
+| Edge stagnation line | Laminar | -11 to +17% |
+| Edge stagnation line | Turbulent | 0 to 18% high |
+| 60 degrees around the edge | Both | Up to 27% low |
+
+One wind-tunnel set at low density is left out of the table: ours is 16 to 40% above it. The nose row is a sphere, an upper limit. The gas is perfect, and the drop in heating from edge bluntness and the extra heating near a transition front are left out. Transition on the surfaces is an input (`transition_reynolds`).
+
+`export_case(folder, surface, M_design, trajectory)` writes that heating along a trajectory for a heat-shield code, with these limits in the `notes` of `case.json`. The format and its validator are in `interface/`. Check a folder with `python interface/aerotherm.py check FOLDER`. Heating away from the design point is an estimate: on the windward side of a cone it is up to 18% low at 10 to 15 degrees incidence.
+
+Not there yet: forces and heating of an expansion upper surface away from its design point. Exporting such a vehicle along a trajectory raises an error.
 
 Coordinates: x points downstream along the cone axis from the cone vertex, and the lower surface faces -y. Angles are in radians unless a name ends in `_deg`.
 
@@ -49,6 +71,7 @@ pip install -e ".[plot]"
 python examples/design_point.py   # one shape
 python examples/optimize.py       # the best shape, about 10 seconds
 python examples/optimize.py outputs expansion   # with an expansion upper surface, about 2 minutes
+python examples/export_heating.py # heating for a heat-shield code, about 30 seconds
 ```
 
 ```python
@@ -61,6 +84,29 @@ z = np.linspace(0, 2, 40)
 leading_edge = leading_edge_from_planform(-1 - 0.1 * z**2, z, theta_s)
 surface = build_lower_surface(M1=10, gamma=1.4, theta_s=theta_s, leading_edge=leading_edge)
 surface.write_stl("lower_surface.stl", both_sides=True)
+```
+
+A Busemann inlet is designed on its own, not joined to a waverider:
+
+```python
+from hypyrider.busemann_inlet import design_busemann_inlet
+
+inlet = design_busemann_inlet(M1=7, M_exit=3)
+inlet.contour                  # wall x and r, exit radius 1
+inlet.total_pressure_recovery  # 0.949
+inlet.contraction_ratio        # 23.3
+```
+
+Lengths are in metres once friction is involved:
+
+```python
+from hypyrider.aerodynamics import FlightCondition
+from hypyrider.inlet_performance import inlet_performance
+
+inlet = design_busemann_inlet(M1=7, M_exit=3, exit_radius=0.1)
+result = inlet_performance(inlet, FlightCondition.at_altitude(7, 28000))
+result["total_pressure_recovery"]  # 0.60; friction=False gives 0.949
+result["starting"]                 # "needs starting aid"
 ```
 
 ## Develop
@@ -77,6 +123,7 @@ Both checks run in CI on every pull request. Every new solver needs a test again
 src/hypyrider/   the package
 examples/        scripts that use it
 data/            input geometry
+interface/       file format shared with the heat-shield code, and its validator
 tests/           one test file per module
 ```
 
