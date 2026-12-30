@@ -20,9 +20,10 @@ from dataclasses import replace
 
 import numpy as np
 
-from hypyrider.aerodynamics import upper_grid
+from hypyrider.aerodynamics import _cells, upper_grid
 from hypyrider.mach_cone_vertex import mach_cone_vertex
 from hypyrider.moc_solver import AxisymMoC
+from hypyrider.off_design_flow import flat_upper_surface, wedge_curves
 from hypyrider.point import Point
 from hypyrider.waverider_geometry import UpperSurface
 
@@ -260,6 +261,86 @@ def add_expansion_surface(surface, M, gamma, drop, axis_depth=None, n_characteri
     if overlap(vehicle) > 1e-4 * np.ptp(x):
         raise ValueError("the upper surface crosses the lower one; reduce the drop")
     return vehicle
+
+
+def _prandtl_meyer(M, gamma):
+    k, beta = np.sqrt((gamma + 1) / (gamma - 1)), np.sqrt(np.asarray(M)**2 - 1)
+    return k * np.arctan(beta / k) - np.arctan(beta)
+
+
+def _expand(M, turn, gamma):
+    """Mach number after an expansion from M through an angle (radians). Both may be arrays."""
+    target = _prandtl_meyer(M, gamma) + turn
+    limit = _prandtl_meyer(1e3, gamma)
+    if np.any(target >= limit):
+        raise ValueError("the flow cannot follow the upper surface at this Mach number and incidence")
+    beta = np.sqrt(np.broadcast_to(M, target.shape)**2 - 1)
+    for _ in range(60):  # Newton in sqrt(M^2 - 1) rises steadily to the root, since the angle is concave in it
+        mach2, k2 = 1 + beta**2, (gamma + 1) / (gamma - 1)
+        step = (target - _prandtl_meyer(np.sqrt(mach2), gamma)) / (1 / (1 + beta**2 / k2) - 1 / mach2)
+        beta = beta + step
+        if np.all(np.abs(step) < 1e-11 * beta):
+            break
+    return np.sqrt(1 + beta**2)
+
+
+def off_design_upper_conditions(surface, condition, alpha_deg=0.0):
+    """
+    Pressure (Pa), temperature (K) and Mach number in each cell of the upper surface, at any Mach number.
+
+    An estimate for an expansion surface, exact at the design point. Each cell
+    keeps the Prandtl-Meyer angle through which the flow has expanded there at
+    the design point. Incidence first turns the freestream by the change in the
+    angle between the cell and the wind, through an expansion or a shock. Both
+    steps are exact for a planar expansion, apart from waves reflected from the
+    shock. The flow around the vehicle from incidence is left out.
+
+    Against the method of characteristics on the same wall, for a design at
+    Mach 8 flown at Mach 4 to 12 without incidence, the force from the reduced
+    pressure is 3% low to 11% high.
+
+    Parameters
+    ----------
+    surface : LowerSurface
+    condition : FlightCondition
+    alpha_deg : float
+        Angle of attack; positive turns the upper surface away from the wind.
+
+    Raises
+    ------
+    ValueError
+        If the flow would leave the surface, or a shock on it would detach.
+    """
+    M, gamma, shape = condition.M, condition.gamma, tuple(n - 1 for n in surface.grid.shape[:2])
+    if surface.upper is None:
+        top = flat_upper_surface(M, gamma, alpha_deg)
+        return tuple(np.full(shape, value) for value in (
+            condition.p * top["p_ratio"], condition.T * top["T_ratio"], top["Mach"]))
+
+    nodes = surface.upper.M
+    design = 0.25 * (nodes[:-1, :-1] + nodes[:-1, 1:] + nodes[1:, :-1] + nodes[1:, 1:])
+    expanded = _prandtl_meyer(design, gamma) - _prandtl_meyer(nodes[0, 0], gamma)
+
+    area, _, _ = _cells(surface.upper.grid)
+    size = np.linalg.norm(area, axis=-1, keepdims=True)
+    normal = np.divide(area, size, out=np.zeros_like(area), where=size > 1e-12 * size.max())
+    normal = normal * np.sign(area[..., 1].sum())
+    wind = np.array([np.cos(np.radians(alpha_deg)), np.sin(np.radians(alpha_deg)), 0])
+    turn = np.arcsin(np.clip(normal @ wind, -1, 1)) - np.arcsin(np.clip(normal[..., 0], -1, 1))
+
+    into, away = np.maximum(-turn, 0), np.maximum(turn, 0)
+    T0, total = 1 + 0.5 * (gamma - 1) * M**2, 1.0  # total is the total pressure over that of the freestream
+    mach = np.full(shape, float(M))
+    if np.any(into > 0):
+        Cp, entropy, largest = wedge_curves(M, gamma)
+        if into.max() > largest:
+            raise ValueError(f"at Mach {M:g} the shock on the upper surface detaches at {alpha_deg:g} deg")
+        total = np.exp(-entropy(into))
+        behind = ((1 + 0.5 * gamma * M**2 * Cp(into)) / total)**((gamma - 1) / gamma)
+        mach = np.sqrt(2 / (gamma - 1) * (T0 / behind - 1))
+    mach = _expand(mach, away + expanded, gamma)
+    T_ratio = T0 / (1 + 0.5 * (gamma - 1) * mach**2)
+    return condition.p * total * T_ratio**(gamma / (gamma - 1)), condition.T * T_ratio, mach
 
 
 def overlap(surface, stations=(0.25, 0.5, 0.75, 1.0)):

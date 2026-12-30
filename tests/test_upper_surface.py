@@ -2,15 +2,15 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hypyrider.aerodynamics import FlightCondition, analyze
+from hypyrider.aerodynamics import FlightCondition, _cells, _steepest_descent, analyze, upper_edge_conditions
 from hypyrider.aerotherm_export import design_point_trajectory, export_case
 from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.heating import heating
 from hypyrider.leading_edge import leading_edge_from_planform
-from hypyrider.off_design_flow import OffDesignFlow
+from hypyrider.off_design_flow import OffDesignFlow, flat_upper_surface
 from hypyrider.optimizer import STARTS, leading_edge_from_shape
-from hypyrider.upper_surface import ExpansionFlow, add_expansion_surface, overlap
-from hypyrider.waverider_geometry import build_lower_surface
+from hypyrider.upper_surface import ExpansionFlow, add_expansion_surface, off_design_upper_conditions, overlap
+from hypyrider.waverider_geometry import LowerSurface, UpperSurface, build_lower_surface
 
 M, GAMMA, THETA_S = 8.0, 1.4, np.radians(14)
 INVISCID = FlightCondition(M, 1e12, 200.0, transition_reynolds=np.inf)  # a huge Reynolds number
@@ -235,16 +235,85 @@ def test_heating_uses_the_flow_on_the_expansion_surface():
     assert np.all(b["CH0_kg_m2_s"][last & (b["strip"] < 40)] < 0.95 * a["CH0_kg_m2_s"][last & (b["strip"] < 40)].values)
 
 
-def test_the_design_point_is_enforced():
+def test_forces_need_the_design_point():
     vehicle = blunt_vehicle(0.3)
     for use in (analyze, heating):
         with pytest.raises(ValueError, match="built for Mach 8"):
             use(vehicle, FlightCondition.at_altitude(7.0, 30000))
-    with pytest.raises(ValueError, match="off-design"):
-        heating(vehicle, FlightCondition.at_altitude(M, 30000), flow=OffDesignFlow(M, GAMMA, THETA_S))
 
 
-def test_export_of_an_expansion_vehicle_is_refused(tmp_path):
-    with pytest.raises(ValueError, match="off-design"):
-        export_case(tmp_path / "case", blunt_vehicle(0.3), M, design_point_trajectory(M, 30000, 10.0))
-    assert not (tmp_path / "case" / "heating.csv").exists()
+# Away from the design point
+
+def strip(radius, drop, n=60):
+    """A narrow strip of the expansion wall itself, of length 1, as the upper surface of a vehicle."""
+    x = np.linspace(0, 1, n + 1)
+    r, mach = ExpansionFlow(M, GAMMA, radius, drop, 1.0, 80).streamlines(np.full(2, radius), np.tile(x, (2, 1)))
+    azimuth = np.array([[0.0], [0.01]])
+    grid = np.stack([np.tile(x, (2, 1)), r * np.cos(azimuth), r * np.sin(azimuth)], axis=-1)
+    return LowerSurface(grid, None, upper=UpperSurface(grid, mach, r)), 0.5 * (x[1:] + x[:-1])
+
+
+def test_off_design_flow_is_the_design_flow_at_the_design_point():
+    vehicle, condition = blunt_vehicle(0.3), FlightCondition.at_altitude(M, 30000)
+    for ours, design in zip(off_design_upper_conditions(vehicle, condition), upper_edge_conditions(vehicle, condition)):
+        assert np.allclose(ours, design, rtol=1e-9)
+
+
+@pytest.mark.parametrize("mach", [4.0, 12.0])
+@pytest.mark.parametrize("alpha", [-5.0, 0.0, 4.0])
+def test_off_design_flow_on_a_planar_expansion(mach, alpha):
+    """
+    Exact shock-expansion theory on a parabolic wall that turns by up to 4.6
+    degrees: a shock or an expansion through the incidence at the leading edge,
+    then a simple wave that turns with the wall.
+    """
+    vehicle, x = strip(1e5, 0.04)
+    p, T, M_edge = off_design_upper_conditions(vehicle, FlightCondition(mach, 1.0, 1.0), alpha)
+    front = flat_upper_surface(mach, GAMMA, alpha)
+    for i in (5, 30, 55):
+        wall = flat_upper_surface(front["Mach"], GAMMA, np.degrees(np.arctan(0.08 * x[i])))
+        assert np.isclose(M_edge[0, i], wall["Mach"], rtol=2e-3)
+        assert np.isclose(p[0, i], front["p_ratio"] * wall["p_ratio"], rtol=0.01)
+        assert np.isclose(T[0, i], front["T_ratio"] * wall["T_ratio"], rtol=3e-3)
+
+
+@pytest.mark.parametrize("mach, radius, drop", [(4, 0.18, 0.03), (5, 0.18, 0.08), (6, 0.3, 0.05), (12, 0.3, 0.05)])
+def test_off_design_flow_against_characteristics_at_another_mach_number(mach, radius, drop):
+    """The suction summed along a wall made for Mach 8, against the full equations on that wall."""
+    vehicle, x = strip(radius, drop)
+    p, _, _ = off_design_upper_conditions(vehicle, FlightCondition(mach, 1.0, 1.0))
+    _, exact = ExpansionFlow(mach, GAMMA, radius, drop, 1.0, 80).streamlines([radius], x[None])
+    ratio = np.sum(1 - p[0]) / np.sum(1 - pressure_ratio(exact[0], mach))
+    print(ratio)
+    assert 0.95 < ratio < 1.12
+
+
+def test_off_design_limits_raise():
+    vehicle = blunt_vehicle(0.3)
+    with pytest.raises(ValueError, match="cannot follow"):
+        off_design_upper_conditions(vehicle, FlightCondition(25.0, 1.0, 1.0), 25.0)
+    with pytest.raises(ValueError, match="detaches"):
+        off_design_upper_conditions(vehicle, FlightCondition(4.0, 1.0, 1.0), -45.0)
+
+
+def test_heating_and_export_away_from_the_design_point(tmp_path):
+    """Turning the upper surface away from the wind cools it. The exported folder calls this flow estimated."""
+    vehicle, flow = blunt_vehicle(0.3), OffDesignFlow(M, GAMMA, THETA_S)
+    condition = FlightCondition.at_altitude(M, 30000)
+    at_design, level, climbing = (table[table["region"] == "upper"] for table in (
+        heating(vehicle, condition), heating(vehicle, condition, flow=flow),
+        heating(vehicle, condition, flow=flow, alpha_deg=3.0)))
+    assert np.allclose(at_design["CH0_kg_m2_s"], level["CH0_kg_m2_s"], rtol=1e-6)
+    assert np.all(climbing["CH0_kg_m2_s"] < level["CH0_kg_m2_s"])
+
+    folder = export_case(tmp_path / "case", vehicle, M, design_point_trajectory(M, 30000, 10.0))
+    assert "expansion upper surface" in (folder / "case.json").read_text()
+
+
+# What the inviscid flow leaves out
+
+def test_steepest_descent_is_the_slope_of_the_wall():
+    vehicle, _ = strip(0.5, 0.05)
+    assert np.isclose(_steepest_descent(_cells(vehicle.upper.grid)[0] * -1), np.degrees(np.arctan(0.1)), rtol=0.02)
+    straight = analyze(lower_surface(), INVISCID)
+    assert abs(straight["upper_angle"]) < 1e-6

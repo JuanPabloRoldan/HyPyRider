@@ -36,7 +36,15 @@ The upper surface is freestream-aligned unless you ask for an expansion surface 
 | Volumetric efficiency at least 0.15 | 5.95 | 6.51 |
 | Volumetric efficiency at least 0.20 | 5.26 | no gain found |
 
-These are inviscid design-point flows plus flat-plate friction, with the base at freestream pressure. No published result for a whole waverider with an expansion upper surface has been compared yet. An expansion surface makes the vehicle thin, so limit `thickness` or `volume` too.
+These have the base at freestream pressure, the usual convention for comparing shapes. For a realistic base, pass `base_pressure_ratio=0.3` to `FlightCondition`. That is the estimate Cp = -1/M², within about 20% of X-15 flight data at Mach 4 and 5 (NASA TN D-6348) and Mach 6 tunnel data (NASA TN D-2761). `CD_base` reports the drag. L/D then falls to about 4.8 for the freestream-aligned shapes and 5.6 for the expansion shapes.
+
+What limits the gain from an expansion surface:
+
+- **Boundary layer.** The flow is inviscid with flat-plate friction on top. A thick boundary layer weakens the expansion: on short boattails with thick turbulent boundary layers at Mach 6, NASA TN D-2761 measured only about half of the inviscid suction (read from its Fig. 9). That is a severe case for a long vehicle, whose boundary layer is thinner relative to its length. With half the suction, the gains of 9% above fall to 3 to 5%. Resolving this needs viscous CFD.
+- **Separation.** In the same report the flow left a two-dimensional surface descending at more than 12 degrees, at Mach 6. Separation is not modelled. `upper_angle` in the results is the steepest descent, and `limits={"upper_angle": (None, 12)}` keeps the optimizer below it. The shapes above reach 4 to 8 degrees.
+- **No whole-vehicle test.** We found no published waverider with an expansion upper surface and force data. The two flow fields are checked separately.
+
+An expansion surface makes the vehicle thin, so limit `thickness` or `volume` too.
 
 A real leading edge needs a radius: pass `edge_radius` (metres) to `optimize_waverider`, or call `blunt_leading_edge` on a surface. Its drag comes out about 5% below measured cylinders. The edge is assumed not to disturb the rest of the lower surface, so keep the radius much smaller than the vehicle is thick.
 
@@ -54,7 +62,9 @@ One wind-tunnel set at low density is left out of the table: ours is 16 to 40% a
 
 `export_case(folder, surface, M_design, trajectory)` writes that heating along a trajectory for a heat-shield code, with these limits in the `notes` of `case.json`. The format and its validator are in `interface/`. Check a folder with `python interface/aerotherm.py check FOLDER`. Heating away from the design point is an estimate: on the windward side of a cone it is up to 18% low at 10 to 15 degrees incidence.
 
-Not there yet: forces and heating of an expansion upper surface away from its design point. Exporting such a vehicle along a trajectory raises an error.
+An expansion upper surface keeps its design-point expansion angle at other Mach numbers and at incidence (`off_design_upper_conditions`). Against the method of characteristics on the same wall, designed for Mach 8 and flown at Mach 4 to 12, the suction is 3% low to 11% high. At incidence it is exact only for a planar expansion.
+
+Not there yet: lift and drag away from the design point.
 
 Coordinates: x points downstream along the cone axis from the cone vertex, and the lower surface faces -y. Angles are in radians unless a name ends in `_deg`.
 

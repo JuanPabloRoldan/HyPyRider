@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -109,3 +111,33 @@ def test_shock_angle_inverts_the_cone_solution(theta_s_deg):
     analyzer = ConicalFlowAnalyzer(10, 1.4)
     theta_c = analyzer.solve_taylor_maccoll(np.radians(theta_s_deg))[0]
     assert np.isclose(np.degrees(analyzer.shock_angle(theta_c)), theta_s_deg, atol=1e-4)
+
+
+def test_base_drag_against_published_waverider():
+    """
+    AIAA 93-2921 (Cockrell), Table 2: at Mach 4 the drag coefficient of a
+    waverider is 0.0074 higher with a vacuum on the base than with freestream
+    pressure. Its base is 0.1580 / 1.894 of the planform (NASA-TM-109739, Table 2.3).
+    """
+    s = surface()
+    vacuum, usual = (analyze(s, replace(CONDITION, base_pressure_ratio=ratio)) for ratio in (0.0, 1.0))
+    assert usual["CD_base"] == 0
+    assert np.isclose(vacuum["CD"] - usual["CD"], vacuum["CD_base"])
+    assert np.isclose(vacuum["CL"], usual["CL"])
+    per_area = vacuum["CD_base"] * vacuum["planform_area"] / vacuum["base_area"]
+    assert np.isclose(per_area * (M / 4)**2 * 0.1580 / 1.894, 0.0074, rtol=0.02)
+
+
+@pytest.mark.parametrize("mach, measured", [(5.98, -0.032), (5.98, -0.0255), (4.0, -0.075), (5.0, -0.05)])
+def test_base_pressure_estimate_against_measurements(mach, measured):
+    """
+    Turbulent base pressure coefficients: a body of revolution and a
+    two-dimensional body in a Mach 6 tunnel (NASA TN D-2761, Fig. 14) and the
+    fin of the X-15 in flight (NASA TN D-6348, Fig. 8), all read from plots.
+    The estimate is within 25%.
+    """
+    s = surface()
+    result = analyze(s, replace(CONDITION, base_pressure_ratio=1 - GAMMA / 2))
+    Cp = -result["CD_base"] * result["planform_area"] / result["base_area"] * (M / mach)**2
+    assert np.isclose(Cp, -1 / mach**2)
+    assert np.isclose(Cp, measured, rtol=0.25)

@@ -38,7 +38,7 @@ from hypyrider.aerodynamics import (
     viscosity,
 )
 from hypyrider.atmosphere import R_AIR
-from hypyrider.off_design_flow import flat_upper_surface
+from hypyrider.upper_surface import off_design_upper_conditions
 
 PRANDTL = 0.71
 T_DATUM = 298.15  # K, where enthalpy is zero
@@ -282,8 +282,6 @@ def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT, flo
     """
     if alpha_deg and flow is None:
         raise ValueError("incidence needs the off-design flow")
-    if flow is not None and surface.upper is not None:
-        raise ValueError("an expansion upper surface has no off-design flow yet, only heating at its design point")
 
     def rows(region, centre, area, s, radius, CH0, h_r, p, turbulent):
         size = np.linalg.norm(area, axis=-1)
@@ -317,9 +315,7 @@ def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT, flo
             if flow is None:
                 p, T, M = upper_edge_conditions(surface, condition)
             else:
-                top = flat_upper_surface(condition.M, condition.gamma, alpha_deg)
-                p, T, M = (np.full(centre.shape[:2], value) for value in (
-                    condition.p * top["p_ratio"], condition.T * top["T_ratio"], top["Mach"]))
+                p, T, M = off_design_upper_conditions(surface, condition, alpha_deg)
             spacing = np.ones_like(s) if surface.upper is None else surface.upper.spacing
             if surface.upper is not None:
                 spacing = 0.5 * (spacing[:-1] + spacing[1:])
