@@ -34,6 +34,14 @@ No force data above Mach 6 was found for a waverider whose shape is published. T
 | Where the flow turns turbulent | Several times the heating between laminar and turbulent. It is an input | Our own runs. Compare both cases |
 | Heating at incidence on a real waverider | Unknown. Cones are within 9% up to 20° (test) | No published data was found |
 
-## Expansion upper surfaces and inlets
+## Expansion upper surfaces
 
-Their limits are in the [README](../README.md).
+What limits the gain from an expansion surface:
+
+- **Boundary layer.** The flow is inviscid with flat-plate friction on top. A thick boundary layer weakens the expansion: on short boattails with thick turbulent boundary layers at Mach 6, NASA TN D-2761 measured only about half of the inviscid suction (read from its Fig. 9). That is a severe case for a long vehicle, whose boundary layer is thinner relative to its length. With half the suction, the gains of 9% above fall to 3 to 5%. Resolving this needs viscous CFD.
+- **Separation.** In the same report the flow left a two-dimensional surface descending at more than 12 degrees, at Mach 6. Separation is not modelled. `upper_angle` in the results is the steepest descent, and `limits={"upper_angle": (None, 12)}` keeps the optimizer below it. The shapes above reach 4 to 8 degrees.
+- **No whole-vehicle test.** We found no published waverider with an expansion upper surface and force data. The two flow fields are checked separately.
+
+## Inlets
+
+Friction, starting and separation are estimates. The size of a separated region, transition and inlets that are not round are not attempted. See the `inlet_performance` docstring and the [guide](guide.md#busemann-inlet).
