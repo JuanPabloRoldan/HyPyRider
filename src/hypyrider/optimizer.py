@@ -9,6 +9,8 @@ Seen along the freestream, in units of the shock radius at the base, a shape is
     tip      azimuth of the wingtip from the centreline (radians)
     bend[3]  distance of the three points between them from the straight line
              joining nose and tip, positive away from the shock
+    drop     only with an expansion upper surface: how far it falls, see
+             add_expansion_surface()
 
 The simplex finds a local optimum, so several starting shapes are tried.
 
@@ -26,6 +28,7 @@ from hypyrider.aerodynamics import analyze
 from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 from hypyrider.leading_edge import leading_edge_from_planform
+from hypyrider.upper_surface import add_expansion_surface
 from hypyrider.waverider_geometry import LowerSurface, trace_streamlines
 
 STARTS = [
@@ -34,6 +37,7 @@ STARTS = [
     (0.4, 1.0, 0.1, 0.1, 0.05),
     (0.6, 0.8, -0.05, -0.05, 0.0),
 ]
+START_DROP = 0.2
 INVALID = 1e12  # cost of a shape that cannot be built, far above any that can
 
 
@@ -41,7 +45,7 @@ INVALID = 1e12  # cost of a shape that cannot be built, far above any that can
 class OptimizedWaverider:
     surface: LowerSurface
     performance: dict      # from analyze()
-    shape: np.ndarray      # nose, tip, bend[3]
+    shape: np.ndarray      # nose, tip, bend[3], and drop with an expansion upper surface
     starts: list           # best objective value from each starting shape
 
 
@@ -75,7 +79,8 @@ def leading_edge_from_shape(shape, theta_s, length, n_points=31):
 
 
 def optimize_waverider(condition, cone_angle, length, objective=lambda performance: performance["L_D"], limits=None,
-                       starts=STARTS, n_points=31, n_steps=25, max_iterations=600, edge_radius=0.0):
+                       starts=STARTS, n_points=31, n_steps=25, max_iterations=600, edge_radius=0.0,
+                       expansion=False):
     """
     Finds the leading edge that maximizes an objective.
 
@@ -93,7 +98,7 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
         {name: (lowest, highest)} for entries of that dict, or "span_to_length"
         or "nose". Use None for no limit on one side.
     starts : list
-        Shape vectors to start from.
+        Shape vectors (nose, tip, bend[3]) to start from.
     n_points, n_steps : int
         Resolution of the surface.
     max_iterations : int
@@ -101,6 +106,10 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
     edge_radius : float
         Radius of the leading edge in metres, 0 for a sharp one. The length is
         then that of the sharp vehicle, before the edge is cut back.
+    expansion : bool
+        Shape the upper surface by an expansion, with its drop as one more
+        variable. Each start is first optimized with a freestream-aligned upper
+        surface, so the result is never worse than that. About 10 times slower.
 
     Returns
     -------
@@ -116,8 +125,13 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
     theta_s = analyzer.shock_angle(cone_angle)
     flow_table = analyzer.tabulate_tm_shock_to_cone(theta_s)
 
+    n_characteristics = 20  # coarse while searching, typically within 1% on L/D
+
     def build(shape):
-        leading_edge, broken = leading_edge_from_shape(shape, theta_s, length, n_points)
+        leading_edge, broken = leading_edge_from_shape(shape[:5], theta_s, length, n_points)
+        drop = shape[5] if len(shape) > 5 else 0.0
+        if drop < 0:
+            broken += -drop
         if broken:
             return None, None, broken
         surface = LowerSurface(trace_streamlines(flow_table, leading_edge, n_steps), flow_table)
@@ -126,6 +140,11 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
                 surface = blunt_leading_edge(surface, edge_radius)
             except ValueError:  # too thin for the radius
                 return None, None, 1.0
+        try:
+            surface = add_expansion_surface(surface, condition.M, condition.gamma, drop,
+                                            n_characteristics=n_characteristics)
+        except ValueError:  # a smaller drop is always possible
+            return None, None, drop
         return surface, analyze(surface, condition), 0.0
 
     def excess(shape, performance):
@@ -147,19 +166,30 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
         # Steep enough that breaking a limit never pays
         return -value + 100 * abs(value) * excess(shape, performance)
 
-    best, best_cost, results = None, INVALID, []
-    for start in starts:
-        shape = np.asarray(start, dtype=float)
-        for size in (0.08, 0.03):  # restart once, since a simplex can collapse early
-            simplex = np.vstack([shape, shape + size * np.eye(5)])
+    def search(shape, sizes=(0.08, 0.03)):
+        for size in sizes:  # restart once, since a simplex can collapse early
+            simplex = np.vstack([shape, shape + size * np.eye(len(shape))])
             run = minimize(cost, shape, method="Nelder-Mead",
                            options={"initial_simplex": simplex, "maxiter": max_iterations,
                                     "xatol": 1e-4, "fatol": 1e-5})
             shape = run.x
-        results.append(run.fun)
-        if run.fun < best_cost:
-            best, best_cost = shape, run.fun
+        return shape, run.fun
 
+    best, best_cost, results, straight_shapes = None, INVALID, [], []
+    for start in starts:
+        found = [search(np.asarray(start, dtype=float))]
+        if expansion:
+            straight, value = found[0]
+            straight_shapes.append(np.append(straight, 0.0))
+            found = [(np.append(straight, 0.0), value), search(np.append(straight, START_DROP))]
+        shape, value = min(found, key=lambda pair: pair[1])
+        results.append(value)
+        if value < best_cost:
+            best, best_cost = shape, value
+
+    if expansion and best is not None and best[5] > 0:
+        n_characteristics = 60
+        best = min([search(best, sizes=(0.01,))[0], *straight_shapes], key=cost)
     if best is None or excess(best, build(best)[1]) > 1e-3:
         raise RuntimeError("no valid shape was found within the limits; widen them or give other starting shapes")
     surface, performance, _ = build(best)

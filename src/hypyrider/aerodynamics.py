@@ -2,9 +2,10 @@
 Lift, drag and size of a waverider at its design point.
 
 The lower surface comes from build_lower_surface(). The upper surface is
-freestream-aligned: it runs straight back from the leading edge at freestream
-pressure. The base is also at freestream pressure, the usual assumption for
-comparing shapes, so it adds no drag.
+freestream-aligned, running straight back from the leading edge at freestream
+pressure, unless add_expansion_surface() has shaped it. The base is at freestream
+pressure unless FlightCondition.base_pressure_ratio says otherwise. That is the
+usual assumption for comparing shapes, but a real base adds drag.
 
 Skin friction follows the reference temperature method. The turbulent law and
 the reference temperature are Eqs. (2.2) to (2.4) of Cockrell, NASA-TM-109739
@@ -30,6 +31,11 @@ class FlightCondition:
     transition_reynolds is the Reynolds number, from edge conditions and
     distance behind the leading edge, at which the boundary layer turns
     turbulent. Use 0 for fully turbulent and np.inf for fully laminar.
+
+    base_pressure_ratio is the pressure on the base over freestream pressure.
+    1 leaves out base drag. 1 - gamma / 2 (0.3 in air) is the estimate
+    Cp = -1 / M^2 at every Mach number, which NASA TN D-2761 (1965) recommends
+    for turbulent boundary layers at high Mach number. 0 is a vacuum.
     """
     M: float
     p: float
@@ -37,6 +43,7 @@ class FlightCondition:
     gamma: float = 1.4
     T_wall: float = 1000.0
     transition_reynolds: float = 0.0
+    base_pressure_ratio: float = 1.0
 
     @classmethod
     def at_altitude(cls, M, altitude, **kwargs):
@@ -151,8 +158,17 @@ def _friction_force(grid, area, stream, p, T, M, condition):
     return np.sum((tau * np.linalg.norm(area, axis=-1))[..., None] * stream, axis=(0, 1))
 
 
+def _steepest_descent(upper_area):
+    """Largest angle (degrees) by which cells of the upper surface fall away from the freestream."""
+    size = np.linalg.norm(upper_area, axis=-1)
+    keep = size > 1e-9 * size.max()  # a sharp wingtip has collapsed cells
+    return float(np.degrees(np.arcsin(upper_area[keep][:, 0] / size[keep]).max()))
+
+
 def upper_grid(surface):
-    """Grid of the freestream-aligned upper surface, with as many cells as the lower surface."""
+    """Grid of the upper surface. A freestream-aligned one has as many cells as the lower surface."""
+    if surface.upper is not None:
+        return surface.upper.grid
     lower, start = surface.grid, surface.upper_edge
     x_base = lower[0, -1, 0]
     chord = x_base - lower[:, :1, 0]
@@ -177,6 +193,19 @@ def lower_edge_conditions(surface, points, condition):
             np.interp(ray, rays, table["Mach"]))
 
 
+def upper_edge_conditions(surface, condition):
+    """Pressure (Pa), temperature (K) and Mach number in each cell of the upper surface, at the design point."""
+    shape, gamma = tuple(n - 1 for n in surface.grid.shape[:2]), condition.gamma
+    if surface.upper is None:
+        return tuple(np.full(shape, value) for value in (condition.p, condition.T, condition.M))
+    nodes = surface.upper.M
+    if not np.allclose(nodes[:, 0], condition.M):
+        raise ValueError(f"the upper surface was built for Mach {nodes[0, 0]:g}, not {condition.M:g}")
+    M = 0.25 * (nodes[:-1, :-1] + nodes[:-1, 1:] + nodes[1:, :-1] + nodes[1:, 1:])
+    T_ratio = (1 + 0.5 * (gamma - 1) * condition.M**2) / (1 + 0.5 * (gamma - 1) * M**2)
+    return condition.p * T_ratio**(gamma / (gamma - 1)), condition.T * T_ratio, M
+
+
 def analyze(surface, condition):
     """
     Forces and size of the whole vehicle, both halves included.
@@ -186,14 +215,17 @@ def analyze(surface, condition):
     surface : LowerSurface
         From build_lower_surface() or blunt_leading_edge(), in metres, for the
         same Mach number and gamma as the condition. The leading edge must
-        start at z = 0.
+        start at z = 0. With an upper surface from add_expansion_surface(),
+        that one is used.
     condition : FlightCondition
 
     Returns
     -------
     dict of float
         CL, CD, CD_pressure, CD_friction, L_D (on planform area); CD_edge, the
-        part of CD_pressure on a blunt leading edge; length, span,
+        part of CD_pressure on a blunt leading edge; CD_base, the part on the
+        base; upper_angle, the steepest descent of the upper surface against
+        the freestream (degrees); length, span,
         thickness (at the base, on the centreline), planform_area, wetted_area
         (without the base), base_area, volume, and volumetric_efficiency =
         volume^(2/3) / planform_area.
@@ -210,9 +242,11 @@ def analyze(surface, condition):
     upper_area = upper_area * np.sign(upper_area[..., 1:2].sum())
 
     p, T, M = lower_edge_conditions(surface, lower_centre, condition)
-    pressure = -np.sum((p - condition.p)[..., None] * lower_area, axis=(0, 1))
+    upper_p, upper_T, upper_M = upper_edge_conditions(surface, condition)
+    pressure = -np.sum((p - condition.p)[..., None] * lower_area
+                       + (upper_p - condition.p)[..., None] * upper_area, axis=(0, 1))
     friction = (_friction_force(lower, lower_area, lower_stream, p, T, M, condition)
-                + _friction_force(upper, upper_area, upper_stream, condition.p, condition.T, condition.M, condition))
+                + _friction_force(upper, upper_area, upper_stream, upper_p, upper_T, upper_M, condition))
 
     # Divergence theorem over the closed half; the centreplane z = 0 adds nothing
     base = np.stack([lower[:, -1], upper[:, -1]], axis=1)
@@ -230,13 +264,17 @@ def analyze(surface, condition):
         wetted += 2 * np.linalg.norm(edge_area, axis=-1).sum()
         edge_force = _edge_force(surface.edge, condition) * condition.dynamic_pressure
         pressure = pressure + edge_force
+    base_force = (1 - condition.base_pressure_ratio) * condition.p * base_area[..., 0].sum()
+    pressure = pressure + [base_force, 0, 0]
     volume = 2 / 3 * sum(np.sum(area * centre) for area, centre in faces)
     outline = np.concatenate([lower.reshape(-1, 3), upper_edge] + ([] if surface.edge is None else [*surface.edge]))
     scale = 2 / (condition.dynamic_pressure * planform)
     CD_pressure, CD_friction = pressure[0] * scale, friction[0] * scale
     CL, CD = (pressure[1] + friction[1]) * scale, CD_pressure + CD_friction
     return {"CL": CL, "CD": CD, "CD_pressure": CD_pressure, "CD_friction": CD_friction, "L_D": CL / CD,
-            "CD_edge": edge_force[0] * scale, "length": np.ptp(outline[:, 0]), "span": 2 * outline[:, 2].max(),
+            "CD_edge": edge_force[0] * scale, "CD_base": base_force * scale,
+            "upper_angle": _steepest_descent(upper_area),
+            "length": np.ptp(outline[:, 0]), "span": 2 * outline[:, 2].max(),
             "thickness": base[0, 1, 1] - base[0, 0, 1], "planform_area": planform, "wetted_area": wetted,
             "base_area": 2 * base_area[..., 0].sum(),
             "volume": volume, "volumetric_efficiency": volume**(2 / 3) / planform}

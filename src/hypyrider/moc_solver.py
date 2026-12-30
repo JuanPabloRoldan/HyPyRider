@@ -57,7 +57,8 @@ class AxisymMoC:
         PA : Point
             Point on the C+ characteristic (left-running).
         PB : Point
-            Point on the C- characteristic (right-running).
+            Point on the C- characteristic (right-running). The fields of PA
+            and PB may be arrays, to solve several points at once.
         max_iters : int
             Maximum corrector iterations before giving up on convergence.
         tol : float
@@ -150,7 +151,7 @@ class AxisymMoC:
             # Equation 2.26
             mu_c_new = np.arcsin(1 / M_c_new)
 
-            if abs(q_c_new - q_c_prime) / q_c_prime < tol:
+            if np.all(abs(q_c_new - q_c_prime) / q_c_prime < tol):
 
                 break
 
@@ -215,7 +216,9 @@ class AxisymMoC:
             warnings.warn(f"the characteristic from x = {z_b:.4f} does not meet the wall, which is defined "
                           f"from {z1:.4f} to {z2:.4f}", stacklevel=2)
             return None
-        z_c_prime = (2 * b * z1 + a + np.sqrt(det)) / (2 * b)
+        # The root z = (2 b z1 + a + sqrt(det)) / (2 b), rearranged so that it
+        # keeps its precision on a nearly straight wall (b -> 0)
+        z_c_prime = 2 * c / (2 * b * z1 + a - np.sqrt(det))
 
         # Equation 2.36
         r_c_prime = r1 + ((r2 - r1) / ((z2 - z1) ** 2)) * (z_c_prime - z1) ** 2
@@ -251,7 +254,7 @@ class AxisymMoC:
                 # Same failure, but for the corrected slope
                 warnings.warn("the corrected characteristic does not meet the wall", stacklevel=2)
                 return None
-            z_c_new = (2 * b * z1 + a + np.sqrt(det)) / (2 * b)
+            z_c_new = 2 * c / (2 * b * z1 + a - np.sqrt(det))
 
             # Equation 2.36
             r_c_new = r1 + ((r2 - r1) / ((z2 - z1) ** 2)) * (z_c_new - z1) ** 2
