@@ -161,6 +161,7 @@ HyPyRider/
 │   ├── axi-sym_MoC_solver.py          # Builds a full MoC characteristic mesh
 │   ├── point.py                       # Shared mesh-point value object
 │   ├── streamline_integrator.py       # Traces streamlines / builds lower-surface geometry
+│   ├── waverider_geometry.py          # Design inputs to a lower-surface mesh, in one call
 │   ├── lower_surface_pressure_solver.py # Surface mesh Cp/Cl/Cd + VTK export
 │   ├── metric_derivative_solver.py    # Grid-metric transform + characteristic-line integration
 │   ├── MachCone_Vertex_Finder.py      # Mach cone vertex from leading-edge geometry
