@@ -4,7 +4,7 @@ marked "read from" were taken off a scanned figure, to about 2%.
 """
 import numpy as np
 import pytest
-from scipy.integrate import solve_bvp
+from scipy.integrate import solve_bvp, solve_ivp
 from scipy.optimize import brentq
 
 from hypyrider.aerodynamics import FlightCondition, _cells, lower_edge_conditions, viscosity
@@ -15,6 +15,7 @@ from hypyrider.heating import (
     LAMINAR,
     PRANDTL,
     TURBULENT,
+    crossflow_spread,
     flat_plate_film,
     heating,
     running_length,
@@ -169,7 +170,7 @@ def test_laminar_cylinder_at_mach_4(sweep, M, microns, T_total, h, T_recovery):
     assert not ours["turbulent"].any()
     ratio = ours["CH0"] * CP / (5.678 * np.array(h))
     assert np.all(abs(ratio[:3] - 1) < 0.2)
-    assert np.all((ratio[3:] > 0.7) & (ratio[3:] < 1.1))  # low on the sides, where the pressure is above Newtonian
+    assert np.all(abs(ratio[3:] - 1) < 0.2)
     assert np.allclose(ours["h_r"] / CP + 298.15, np.array(T_recovery) / 1.8, rtol=0.035)
 
 
@@ -233,7 +234,8 @@ def test_laminar_cone_at_mach_10(p_total, q_sphere, ratio):
     NASA TN D-5450, Table I: 15 deg cone, 6-inch base radius, forward half,
     where the flow is laminar. The heating is tabulated over that calculated by
     its author for a sphere of 1.25 inches. The set at 400 psia is left out:
-    ours is 16 to 40% above it, and the author compares no theory with it.
+    ours is 16 to 40% above it. In laminar flow these ratios should not depend
+    on the Reynolds number; the report notes that they do and gives no reason.
     """
     M, T = 10.6, 2000 / 1.8 / (1 + 0.2 * 10.6**2)
     condition = FlightCondition(M, p_total * 6894.76 / (1 + 0.2 * M**2)**3.5, T, T_wall=530 / 1.8,
@@ -274,6 +276,30 @@ def test_turbulent_flight_at_mach_20(speed, T, p, x_transition, x, q):
     condition = FlightCondition(speed / np.sqrt(1.4 * R_AIR * T), p, T, T_wall=700)
     ours = cone_heating(np.radians(5), np.array(x) * 3.962, condition, x_transition * 3.962)
     assert np.allclose(ours, np.array(q) * 11350, rtol=0.13)
+
+
+# Crossflow at incidence
+
+def test_crossflow_growth_against_direct_integration():
+    distance = np.linspace(1, 6, 401)
+    radius = 0.3 + 0.2 * distance
+    middle = 0.5 * (distance[1:] + distance[:-1])
+    for size in (-0.05, 0.004, 0.02):  # windward, slightly convergent, and past the limit slope^2 / 4 = 0.01
+        def rate(s, y, size=size):
+            driver = min(size * (1 + 0.1 * s), 0.249 * 0.2**2)
+            r = 0.3 + 0.2 * s
+            return [-(y[0]**2 + 0.2 * y[0] + driver) / r, y[0] / r]
+        exact = solve_ivp(rate, (1, 6), [0, 0], rtol=1e-10, atol=1e-12).y[1, -1]
+        ours = crossflow_spread(radius, distance, size * (1 + 0.1 * middle))
+        assert np.isclose(np.log(ours[-1]), exact, rtol=1e-3)
+
+
+def test_crossflow_settles_on_a_cone():
+    """There K^2 + K sin(theta) = -driver, so the factor on the spacing grows as s^(K / sin(theta))."""
+    distance = np.geomspace(1e-6, 1, 200)
+    factor = crossflow_spread(0.25 * distance, distance, np.full(199, -0.05))
+    K = 0.5 * (-0.25 + np.sqrt(0.25**2 + 4 * 0.05))
+    assert np.isclose(np.log(factor[-1] / factor[-50]) / np.log(distance[-1] / distance[-50]), K / 0.25, rtol=1e-3)
 
 
 # The whole vehicle

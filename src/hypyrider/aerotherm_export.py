@@ -31,13 +31,13 @@ HEATING_METHOD = (
 # Every case carries these. Percentages are ours against measurements; see tests/test_heating.py for the sources.
 LIMITS = (
     "VALIDATED at zero incidence. Laminar surfaces: -6 to +13% in a Mach 10.6 tunnel, but 9 to 25% low in Mach 20 "
-    "flight; one low-density tunnel set is 16 to 40% below us, unexplained. Turbulent surfaces: 0 to 13% low in "
-    "flight, for an assumed wall temperature. Edge stagnation line: -11 to +18%. Sides of the edge: up to 27% low, so "
-    "add margin there.",
+    "flight; one low-density tunnel set is 16 to 40% below us, which its report cannot explain either. Turbulent "
+    "surfaces: 0 to 13% low in flight, for an assumed wall temperature. Edge stagnation line: -11 to +18%. Sides of "
+    "the edge, to 60 deg from that line: 20% low to 13% high laminar, up to 23% high turbulent.",
     "UPPER LIMIT. The station 'nose' is a sphere of the local edge radius; a flatter nose gets as little as 0.7 of it.",
     "ESTIMATED. Flow and heating away from the design Mach number or at incidence, least reliable near the swept outer "
-    "edge. Crossflow at incidence is left out: on the windward side of a 15 deg cone at Mach 10.6, laminar heating is "
-    "2 to 7% low at 5 deg and 13 to 18% low at 10 to 15 deg.",
+    "edge. On the windward side of a 15 deg cone at Mach 10.6 and up to 20 deg incidence, laminar heating is "
+    "within 9%.",
     "ASSUMED. Perfect gas; no heating bump at transition; no effect of edge bluntness further back; "
     "shock-layer radiation neglected (q_rad = 0), not calculated; continuum flow at every altitude.",
     "1-D conduction may not hold at the leading edge, where the radius can be close to the heat-shield thickness.",

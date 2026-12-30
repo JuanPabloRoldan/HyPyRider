@@ -12,7 +12,8 @@ Surfaces: reference-temperature flat-plate laws with the Reynolds analogy
 St = (cf / 2) Pr^(-2/3), as in NASA CR-189586, Eqs. (70) to (73). On the lower
 surface the streamlines spread apart, which thins the boundary layer. The
 distance from the leading edge is shortened to allow for that (Mangler's
-transformation: s/3 laminar and s/2.25 turbulent on a sharp cone).
+transformation: s/3 laminar and s/2.25 turbulent on a sharp cone). At incidence
+the crossflow spreads them further; see crossflow_spread().
 
 Leading edge: a swept cylinder. Laminar flow is Fay and Riddell's cylinder
 formula with a sweep correction fitted to the similarity equations of Reshotko
@@ -30,6 +31,7 @@ import pandas as pd
 from hypyrider.aerodynamics import (
     _cells,
     _distance,
+    cylinder_pressure,
     lower_edge_conditions,
     reference_state,
     stagnation_pressure_coefficient,
@@ -85,6 +87,48 @@ def running_length(s, spacing, power):
     whole = np.cumsum(step * (first + 4 * mid + last) / 6, axis=-1)
     before = np.concatenate([np.zeros_like(whole[..., :1]), whole[..., :-1]], axis=-1)
     return (before + step * (first + 4 * quarter + mid) / 12) / mid
+
+
+def crossflow_spread(radius, distance, driver):
+    """
+    Extra spreading of streamlines by the crossflow at incidence.
+
+    Near a meridional plane the crossflow velocity grows in proportion to the
+    angle phi around the axis. With K its growth rate over the streamwise
+    velocity, the momentum equation in the phi direction and the spacing h are
+
+        r dK/ds = -(K^2 + K dr/ds + driver),    d(ln h)/ds = (dr/ds + K) / r
+
+    On a cone this settles at K^2 + K sin(theta) = -driver. K starts at zero.
+
+    Parameters
+    ----------
+    radius, distance : array of float
+        (..., m + 1) distance from the axis, and along the streamline, at the cell boundaries.
+    driver : array of float
+        (..., m) second derivative of pressure with phi, over (density times velocity squared), in the cells.
+
+    Returns
+    -------
+    np.ndarray
+        (..., m + 1) factor on a spacing that already follows the radius.
+    """
+    ds, dr = np.diff(distance, axis=-1), np.diff(radius, axis=-1)
+    slope = dr / np.where(ds > 0, ds, 1)
+    # Where the streamlines converge, the steady solution ends at slope^2 / 4
+    driver = np.minimum(driver, 0.249 * slope**2)
+    tau = ds / (0.5 * (radius[..., 1:] + radius[..., :-1]))
+    root = np.sqrt(slope**2 - 4 * driver)
+    high, low = 0.5 * (-slope + root), 0.5 * (-slope - root)
+    K, factor = np.zeros(radius.shape[:-1]), np.ones(radius.shape)
+    for i in range(ds.shape[-1]):  # exact for constant coefficients in a cell
+        up, down, gap = high[..., i], low[..., i], root[..., i]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            y = np.where(gap > 0, (K - up) / (K - down), 0) * np.exp(-gap * tau[..., i])
+            after = np.where(gap > 0, (up - down * y) / (1 - y), K)
+        factor[..., i + 1] = factor[..., i] * np.exp(0.5 * (K + after) * tau[..., i])
+        K = after
+    return factor
 
 
 def flat_plate_film(length, p, T, M, condition, turbulent):
@@ -149,7 +193,7 @@ def swept_cylinder_heating(sweep, phi, radius, condition, attachment_line_limit=
     """
     Heating of a long swept cylinder.
 
-    The pressure is modified Newtonian. The flow normal to the cylinder must be
+    The pressure is cylinder_pressure(). The flow normal to the cylinder must be
     supersonic, and the velocity gradient is best above a normal Mach number of 2.
 
     Parameters
@@ -183,7 +227,7 @@ def swept_cylinder_heating(sweep, phi, radius, condition, attachment_line_limit=
 
     def around(angle, floor=floor, T_normal=T_normal):
         """Pressure over stagnation pressure, temperature, and velocity around the cylinder."""
-        ratio = floor + (1 - floor) * np.maximum(np.cos(angle), 0)**2
+        ratio, _ = cylinder_pressure(angle, floor)
         T = T_normal * ratio**((gamma - 1) / gamma)
         return ratio, T, np.sqrt(2 * cp * (T_normal - T))
 
@@ -199,7 +243,7 @@ def swept_cylinder_heating(sweep, phi, radius, condition, attachment_line_limit=
     film_line = (_swept_line_factor(T_wall / T_total, T_total / T_normal)
                  * _stagnation_film(p_stagnation, T_normal, gradient, T_wall))
     xi = np.sum(ratios * us * weights, axis=-1)
-    slope = (gamma - 1) / gamma * cp * T / ratio * (1 - floor) * np.sin(2 * np.minimum(phi, np.pi / 2)) / (u * radius)
+    slope = (gamma - 1) / gamma * cp * T / ratio * cylinder_pressure(phi, floor)[1] / (u * radius)
     beta = 2 * xi * slope / (ratio * u**2) * T_normal / T
     laminar = film_line * ratio * u / np.sqrt(2 * gradient * xi) * np.maximum(beta, 0.1)**0.083
 
@@ -301,15 +345,19 @@ def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT, flo
         area = area * outward * np.sign(area[..., 1].sum())
         s = _distance(grid)
         if region == "lower":
+            # Streamlines stay near planes through the cone axis, so they spread with the distance from it
+            spacing = np.hypot(grid[..., 1], grid[..., 2])
+            spacing = 0.5 * (spacing[:-1] + spacing[1:])
             if flow is None:
                 p, T, M = lower_edge_conditions(surface, centre, condition)
             else:
                 edge = flow.edge_conditions(centre.reshape(-1, 3), condition.M, alpha_deg)
                 p, T, M = (edge[k].reshape(s[:, 1:].shape) for k in ("p_ratio", "T_ratio", "Mach"))
                 p, T = p * condition.p, T * condition.T
-            # Streamlines stay in planes through the cone axis, so they spread with the distance from it
-            spacing = np.hypot(grid[..., 1], grid[..., 2])
-            spacing = 0.5 * (spacing[:-1] + spacing[1:])
+                if alpha_deg:
+                    curvature = flow.crossflow_curvature(centre.reshape(-1, 3), condition.M, alpha_deg)
+                    spacing = spacing * crossflow_spread(
+                        spacing, s, curvature.reshape(M.shape) / (condition.gamma * M**2))
         else:
             top = flat_upper_surface(condition.M, condition.gamma, alpha_deg)
             p, T, M = (np.full(centre.shape[:2], value) for value in (

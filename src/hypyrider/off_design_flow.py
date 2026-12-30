@@ -19,8 +19,8 @@ deflection, and stays constant along the surface.
 
 So the design point is reproduced exactly, the cone is exact at every Mach
 number, and so is the leading edge on the centreline. In between this is an
-engineering estimate. It ignores crossflow, and it does not notice when the
-shock detaches from the swept outer leading edge.
+engineering estimate. It ignores the effect of crossflow on pressure, and it
+does not notice when the shock detaches from the swept outer leading edge.
 """
 from functools import lru_cache
 
@@ -216,3 +216,16 @@ class OffDesignFlow:
         T0_Te = (p0 / p_ratio)**((gamma - 1) / gamma)
         return {"Cp": Cp, "p_ratio": p_ratio, "T_ratio": T0 / T0_Te,
                 "Mach": np.sqrt(2 / (gamma - 1) * (T0_Te - 1))}
+
+    def crossflow_curvature(self, points, M, alpha_deg, step=np.radians(4)):
+        """
+        Second derivative of the pressure with the angle around the cone axis,
+        over the pressure. Negative where the pressure peaks, as on the
+        windward side; it drives the crossflow at incidence.
+        """
+        x, y, z = np.asarray(points, dtype=float).T
+        before, here, after = (
+            self.edge_conditions(np.column_stack([x, y * np.cos(turn) - z * np.sin(turn),
+                                                  z * np.cos(turn) + y * np.sin(turn)]), M, alpha_deg)["p_ratio"]
+            for turn in (-step, 0, step))
+        return (before - 2 * here + after) / step**2 / here
