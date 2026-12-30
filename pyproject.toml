@@ -17,11 +17,12 @@ plot = ["matplotlib", "pyvista"]
 where = ["src"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "interface"]
 testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 120
+extend-exclude = ["interface"]  # kept as received from the heat-shield side
 
 [tool.ruff.lint]
 select = [
