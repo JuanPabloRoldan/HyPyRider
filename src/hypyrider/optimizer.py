@@ -18,16 +18,17 @@ Limit the size (span, volume or volumetric efficiency). Without limits, L/D is
 so flat that shapes with spans from 0.7 to 2.3 lengths differ by 2% or less at
 Mach 8, and the best nose position runs to the edge of the allowed range.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import minimize
 
-from hypyrider.aerodynamics import analyze
+from hypyrider.aerodynamics import FlightCondition, analyze, trim
 from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 from hypyrider.leading_edge import leading_edge_from_planform
+from hypyrider.off_design_flow import OffDesignFlow
 from hypyrider.upper_surface import add_expansion_surface
 from hypyrider.waverider_geometry import LowerSurface, trace_streamlines
 
@@ -42,11 +43,27 @@ INVALID = 1e12  # cost of a shape that cannot be built, far above any that can
 
 
 @dataclass
+class Leg:
+    """
+    Part of a flight, at one condition.
+
+    distance is in any unit, since only the shares count. The vehicle flies at
+    alpha_deg if that is given, else at the angle of attack that gives the lift
+    (newtons), else at that of the best lift-to-drag ratio.
+    """
+    condition: FlightCondition
+    distance: float = 1.0
+    lift: float = None
+    alpha_deg: float = None
+
+
+@dataclass
 class OptimizedWaverider:
     surface: LowerSurface
     performance: dict      # from analyze()
     shape: np.ndarray      # nose, tip, bend[3], and drop with an expansion upper surface
     starts: list           # best objective value from each starting shape
+    legs: list = field(default_factory=list)  # from analyze() and trim(), one for each leg
 
 
 def leading_edge_from_shape(shape, theta_s, length, n_points=31):
@@ -78,9 +95,23 @@ def leading_edge_from_shape(shape, theta_s, length, n_points=31):
     return leading_edge_from_planform(y * scale, z * scale, theta_s), broken
 
 
-def optimize_waverider(condition, cone_angle, length, objective=lambda performance: performance["L_D"], limits=None,
+def fly(surface, flow, legs):
+    """
+    Performance on each leg, and L/D averaged over the distance flown.
+
+    Drag times distance adds up, so at constant weight the average of D/L counts.
+    """
+    results = [trim(surface, leg.condition, flow, leg.lift) if leg.alpha_deg is None else
+               {**analyze(surface, leg.condition, flow, leg.alpha_deg), "alpha_deg": leg.alpha_deg} for leg in legs]
+    distances = np.array([leg.distance for leg in legs])
+    if min(result["CL"] for result in results) <= 0:
+        raise ValueError("the vehicle has no lift on one of the legs")
+    return results, distances.sum() / np.sum(distances / [result["L_D"] for result in results])
+
+
+def optimize_waverider(condition, cone_angle, length, objective=None, limits=None,
                        starts=STARTS, n_points=31, n_steps=25, max_iterations=600, edge_radius=0.0,
-                       expansion=False):
+                       expansion=False, legs=()):
     """
     Finds the leading edge that maximizes an objective.
 
@@ -93,7 +124,8 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
     length : float
         Vehicle length in metres.
     objective : callable
-        Quantity to maximize, from the dict that analyze() returns.
+        Quantity to maximize, from the dict that analyze() returns. The default
+        is L_D, or L_D_flight if there are legs.
     limits : dict
         {name: (lowest, highest)} for entries of that dict, or "span_to_length"
         or "nose". Use None for no limit on one side.
@@ -110,6 +142,10 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
         Shape the upper surface by an expansion, with its drop as one more
         variable. Each start is first optimized with a freestream-aligned upper
         surface, so the result is never worse than that. About 10 times slower.
+    legs : list of Leg
+        Flight conditions away from the design point to optimize for. Adds
+        L_D_flight, see fly(), to the performance. Shapes that cannot fly a leg
+        are refused. The design point only counts if it is one of the legs.
 
     Returns
     -------
@@ -121,9 +157,12 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
         If no start leads to a valid shape within the limits.
     """
     limits = limits or {}
+    objective = objective or (lambda performance: performance["L_D_flight" if legs else "L_D"])
     analyzer = ConicalFlowAnalyzer(condition.M, condition.gamma)
     theta_s = analyzer.shock_angle(cone_angle)
     flow_table = analyzer.tabulate_tm_shock_to_cone(theta_s)
+
+    flow = OffDesignFlow(condition.M, condition.gamma, theta_s) if legs else None
 
     n_characteristics = 20  # coarse while searching, typically within 1% on L/D
 
@@ -145,7 +184,13 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
                                             n_characteristics=n_characteristics)
         except ValueError:  # a smaller drop is always possible
             return None, None, drop
-        return surface, analyze(surface, condition), 0.0
+        performance = analyze(surface, condition)
+        if legs:
+            try:
+                performance["L_D_flight"] = fly(surface, flow, legs)[1]
+            except ValueError:  # the shock detaches, or the lift is out of reach
+                return None, None, 1.0
+        return surface, performance, 0.0
 
     def excess(shape, performance):
         """Sum of the relative amounts by which limits are exceeded."""
@@ -193,4 +238,4 @@ def optimize_waverider(condition, cone_angle, length, objective=lambda performan
     if best is None or excess(best, build(best)[1]) > 1e-3:
         raise RuntimeError("no valid shape was found within the limits; widen them or give other starting shapes")
     surface, performance, _ = build(best)
-    return OptimizedWaverider(surface, performance, best, results)
+    return OptimizedWaverider(surface, performance, best, results, fly(surface, flow, legs)[0] if legs else [])

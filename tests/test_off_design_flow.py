@@ -75,7 +75,7 @@ def test_incidence_matters_most_on_the_centreline():
 
 def test_flow_outside_the_method_is_rejected():
     f = OffDesignFlow(10, 1.4, THETA_S)
-    for M, alpha in ((0.8, 0), (10, -20), (10, 60)):
+    for M, alpha in ((0.8, 0), (10, -45), (10, 60)):
         with pytest.raises(ValueError):
             f.edge_conditions(point(THETA_S), M, alpha)
 

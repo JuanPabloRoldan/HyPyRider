@@ -31,6 +31,7 @@ import pandas as pd
 from hypyrider.aerodynamics import (
     _cells,
     _distance,
+    _wind,
     cylinder_pressure,
     lower_edge_conditions,
     reference_state,
@@ -287,13 +288,38 @@ def edge_heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT
     area = area * -np.sign(area[..., 0].sum())
     along = np.diff(surface.edge, axis=0)
     along = 0.5 * (along[:, :-1] + along[:, 1:])
-    wind = np.array([np.cos(np.radians(alpha_deg)), np.sin(np.radians(alpha_deg)), 0])
+    wind = _wind(alpha_deg)
     sweep = np.arcsin(np.clip(np.abs(along @ wind) / np.linalg.norm(along, axis=-1), 0, 1))
     facing = -(area @ wind) / np.linalg.norm(area, axis=-1)
     phi = np.arccos(np.clip(facing / np.cos(sweep), 0, 1))
     radius = np.broadcast_to(0.5 * (surface.edge_radius[:-1] + surface.edge_radius[1:])[:, None], phi.shape)
     return swept_cylinder_heating(sweep, phi, radius, condition, attachment_line_limit) | {
         "area": area, "centre": centre, "phi": phi, "radius": radius}
+
+
+def shear_along(CH0, speed):
+    """
+    Wall shear stress (Pa) along a swept cylinder, from its film coefficient and the speed along it (m/s).
+
+    The velocity along the cylinder and the enthalpy obey the same boundary-layer
+    equation at a Prandtl number of 1 (NACA Report 1379), so heating gives friction.
+    """
+    return CH0 * PRANDTL**0.54 * speed
+
+
+def edge_friction(surface, condition, alpha_deg=0.0):
+    """
+    Friction force vector (N) of the flow along a blunt leading edge, for one half of the vehicle.
+
+    The part from the flow around the edge is left out.
+    """
+    edge = edge_heating(surface, condition, alpha_deg=alpha_deg)
+    along = np.diff(surface.edge, axis=0)
+    along = 0.5 * (along[:, :-1] + along[:, 1:])
+    along = along / np.linalg.norm(along, axis=-1, keepdims=True)
+    speed = condition.M * np.sqrt(condition.gamma * R_AIR * condition.T) * (along @ _wind(alpha_deg))
+    shear = shear_along(edge["CH0"], speed) * np.linalg.norm(edge["area"], axis=-1)
+    return np.sum(shear[..., None] * along, axis=(0, 1))
 
 
 def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT, flow=None, alpha_deg=0.0):
@@ -352,9 +378,7 @@ def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT, flo
             if flow is None:
                 p, T, M = lower_edge_conditions(surface, centre, condition)
             else:
-                edge = flow.edge_conditions(centre.reshape(-1, 3), condition.M, alpha_deg)
-                p, T, M = (edge[k].reshape(s[:, 1:].shape) for k in ("p_ratio", "T_ratio", "Mach"))
-                p, T = p * condition.p, T * condition.T
+                p, T, M = flow.cell_conditions(centre, condition, alpha_deg)
                 if alpha_deg:
                     curvature = flow.crossflow_curvature(centre.reshape(-1, 3), condition.M, alpha_deg)
                     spacing = spacing * crossflow_spread(
