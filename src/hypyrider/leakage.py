@@ -31,6 +31,9 @@ from hypyrider.marching_euler import Body, march
 from hypyrider.off_design_flow import flat_upper_surface
 from hypyrider.waverider_geometry import build_lower_surface
 
+LOWEST_MACH = 0.5  # of the runs behind leakage_factors(), over the design Mach number
+LARGEST_GAP = 1.25  # of the same runs
+
 
 @lru_cache(maxsize=1024)
 def _shock_slope(M, gamma, cone_angle):
@@ -46,17 +49,35 @@ def leakage_factors(surface, M, gamma, alpha_deg=0.0):
     gives 8% and 12%. At and above it both are 1, where the runs scatter by 3%
     and 2% around that. Negative incidence was not run and counts as zero.
 
+    The fit does not hold outside its runs. Further down it would even turn
+    the lift negative. For a gap of 1.4, on a very narrow shape, it takes 10%
+    too much off the lift.
+
     Returns
     -------
     tuple of float
         Lift and drag factors, 1 without leakage.
+
+    Raises
+    ------
+    ValueError
+        Below half the design Mach number, or if the vehicle is so narrow that
+        the gap is larger than in any of the runs.
     """
+    M_design = surface.flow_table.attrs["M"]
+    if M < LOWEST_MACH * M_design * (1 - 1e-9):
+        raise ValueError(f"the pressure lost around the leading edge is only known down to half the design Mach "
+                         f"number, here Mach {LOWEST_MACH * M_design:g}, not at Mach {M:g}; analyze(..., "
+                         "leakage=False) leaves it out")
     cone_angle, theta_s = surface.flow_table["Theta (radians)"].iloc[[0, -1]]
     lower = surface.grid
     length = lower[0, -1, 0] - lower[0, 0, 0]
     gap = (_shock_slope(M, gamma, cone_angle) - np.tan(theta_s)) * length / lower[:, 0, 2].max()
     if gap <= 0:
         return 1.0, 1.0
+    if gap > LARGEST_GAP:
+        raise ValueError(f"at Mach {M:g} the vehicle is too narrow for the estimate of the pressure lost around the "
+                         "leading edge; use leakage_from_march(), or analyze(..., leakage=False) to leave it out")
     a = max(np.radians(alpha_deg), 0) / cone_angle
     return 1 - 0.134 * gap**2 - 0.478 * gap / (1 + gap) * a / (1 + a), 1 - 0.259 * gap
 

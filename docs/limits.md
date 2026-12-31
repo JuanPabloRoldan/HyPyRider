@@ -48,7 +48,7 @@ What a blunter edge does cost is the planform cut off to round it, plus edge dra
 | 20 mm | -8% | +8% | -15% |
 | 40 mm | -15% | +16% | -27% |
 
-`leakage_factors` is a fit to about 100 such runs, and `analyze` applies it below the design Mach number. It was not fitted to any measurement. It removes most of the error against the NASA model at Mach 2.3.
+`leakage_factors` is a fit to about 100 such runs, and `analyze` applies it below the design Mach number. It was not fitted to any measurement. It removes most of the error against the NASA model at Mach 2.3. Below half the design Mach number, or for a vehicle so narrow that the gap to the shock is larger than in those runs, `analyze` gives an error, because nothing was run there (`leakage=False` leaves the leakage out).
 
 What stays open:
 

@@ -5,8 +5,10 @@ import pytest
 
 from hypyrider.aerodynamics import FlightCondition, _mean_shear, analyze, viscosity
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
+from hypyrider.heating import heating
 from hypyrider.leading_edge import leading_edge_from_planform
 from hypyrider.oblique_shock_solver import ObliqueShockSolver
+from hypyrider.off_design_flow import OffDesignFlow
 from hypyrider.waverider_geometry import build_lower_surface
 
 M, GAMMA, THETA_S = 8.0, 1.4, np.radians(14)
@@ -141,3 +143,23 @@ def test_base_pressure_estimate_against_measurements(mach, measured):
     Cp = -result["CD_base"] * result["planform_area"] / result["base_area"] * (M / mach)**2
     assert np.isclose(Cp, -1 / mach**2)
     assert np.isclose(Cp, measured, rtol=0.25)
+
+
+@pytest.mark.parametrize("evaluate", [analyze, heating])
+def test_surface_condition_and_flow_must_belong_together(evaluate):
+    """Without these checks a surface for Mach 8 gives plausible but wrong numbers at Mach 5 or for another gas."""
+    theta_s, other = np.radians(12), np.radians(14)
+    z = np.linspace(0, 1.5, 12)
+    surface = build_lower_surface(8.0, 1.4, theta_s, leading_edge_from_planform(-1 - 0.1 * z**2, z, theta_s), 10)
+    right, slower = FlightCondition.at_altitude(8.0, 3e4), FlightCondition.at_altitude(5.0, 3e4)
+    flow = OffDesignFlow(8.0, 1.4, theta_s)
+    evaluate(surface, right)
+    evaluate(surface, slower, flow=flow)
+    with pytest.raises(ValueError, match="built for Mach 8, not 5"):
+        evaluate(surface, slower)
+    for given in (None, flow):
+        with pytest.raises(ValueError, match="gamma"):
+            evaluate(surface, FlightCondition.at_altitude(8.0, 3e4, gamma=1.2), flow=given)
+    for wrong in (OffDesignFlow(6.0, 1.4, theta_s), OffDesignFlow(8.0, 1.4, other)):
+        with pytest.raises(ValueError, match="not that of this surface"):
+            evaluate(surface, right, flow=wrong)

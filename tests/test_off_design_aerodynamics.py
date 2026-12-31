@@ -115,3 +115,8 @@ def test_flight_optimum_beats_the_design_point_optimum_over_the_flight():
     assert best.performance["L_D_flight"] > flown
     assert len(best.legs) == 3
     assert best.performance["volumetric_efficiency"] > 0.1798
+
+
+def test_legs_below_half_the_design_mach_number_are_refused():
+    with pytest.raises(ValueError, match="half the design Mach number"):
+        optimize_waverider(CONDITIONS[0], legs=[Leg(FlightCondition.at_altitude(3.0, 15e3))], **SETUP)

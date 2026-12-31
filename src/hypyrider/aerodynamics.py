@@ -205,6 +205,25 @@ def upper_grid(surface):
     return upper
 
 
+def check_design(surface, condition, flow=None):
+    """
+    Raises a ValueError unless the surface, the condition and the flow belong together.
+
+    Without a flow the condition must be the design point. With one, the flow
+    must be that of the surface, and only the gas must be the same.
+    """
+    design, theta_s = surface.flow_table.attrs, surface.flow_table["Theta (radians)"].iloc[-1]
+    if not np.isclose(condition.gamma, design["gamma"]):
+        raise ValueError(f"the surface was built for gamma = {design['gamma']:g}, not {condition.gamma:g}")
+    if flow is None:
+        if not np.isclose(condition.M, design["M"]):
+            raise ValueError(f"the surface was built for Mach {design['M']:g}, not {condition.M:g}; away from the "
+                             "design point, give its OffDesignFlow")
+    elif not np.allclose([flow.M_design, flow.gamma, flow.ray[-1]], [design["M"], design["gamma"], theta_s]):
+        raise ValueError(f"the flow is not that of this surface, which was built for Mach {design['M']:g} and a shock "
+                         f"angle of {np.degrees(theta_s):.2f} deg")
+
+
 def lower_edge_conditions(surface, points, condition):
     """
     Pressure (Pa), temperature (K) and Mach number on the lower surface at the design point.
@@ -258,7 +277,8 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True, flap=Non
     leakage : bool
         Reduce the pressure forces for the pressure that escapes around the
         leading edge below the design Mach number, see leakage_factors().
-        Only with a flow.
+        Only with a flow. Below half the design Mach number there is no such
+        estimate, and only False works.
     flap : Flap
         Adds the loads on a pair of flaps behind the base, see hypyrider.flaps.
         Areas, length and volume stay those of the vehicle without them.
@@ -285,6 +305,12 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True, flap=Non
 
         With a flap also flap_separation: True if the boundary layer is likely
         to separate at it, which the loads do not allow for.
+
+    Raises
+    ------
+    ValueError
+        If the surface, condition and flow do not belong together, or the
+        condition is out of reach of one of the methods.
     """
     # These modules build on this one
     from hypyrider.flaps import flap_load
@@ -294,6 +320,7 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True, flap=Non
 
     if alpha_deg and flow is None:
         raise ValueError("incidence needs the off-design flow")
+    check_design(surface, condition, flow)
     lower = surface.grid
     upper_edge, x_base = surface.upper_edge, lower[0, -1, 0]
     if abs(lower[0, 0, 2]) > 1e-9 * x_base:
