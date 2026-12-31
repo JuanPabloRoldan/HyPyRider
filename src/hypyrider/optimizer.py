@@ -12,6 +12,14 @@ Seen along the freestream, in units of the shock radius at the base, a shape is
     drop     only with an expansion upper surface: how far it falls, see
              add_expansion_surface()
 
+With osculating=True the shock is not round but a ShockCurve, and a shape is
+
+    width    half-span over the length
+    rise     of the shock from the centreline to the wingtip, over its depth
+    flat     part of the half-span over which the shock is flat
+    bend[3]  as above, over the depth of the shock
+    drop     as above
+
 The simplex finds a local optimum, so several starting shapes are tried.
 
 Limit the size (span, volume or volumetric efficiency). Without limits, L/D is
@@ -33,6 +41,7 @@ from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 from hypyrider.leading_edge import leading_edge_from_planform
 from hypyrider.off_design_flow import OffDesignFlow
+from hypyrider.osculating_cones import ShockCurve, osculating_planes
 from hypyrider.stability import pitch, trim_with_flap
 from hypyrider.upper_surface import add_expansion_surface
 from hypyrider.waverider_geometry import LowerSurface, trace_streamlines
@@ -42,6 +51,12 @@ STARTS = [
     (0.5, 0.5, 0.0, 0.0, 0.0),
     (0.4, 1.0, 0.1, 0.1, 0.05),
     (0.6, 0.8, -0.05, -0.05, 0.0),
+]
+OSCULATING_STARTS = [
+    (0.35, 0.4, 0.3, 0.1, 0.1, 0.05),
+    (0.4, 0.2, 0.3, 0.05, 0.05, 0.03),
+    (0.3, 0.6, 0.1, 0.1, 0.1, 0.05),
+    (0.43, 0.5, 0.7, 0.12, 0.11, 0.04),
 ]
 START_DROP = 0.2
 # What pitch() and trim_with_flap() add to analyze(). With legs, limits on these hold on every leg
@@ -69,7 +84,7 @@ class Leg:
 class OptimizedWaverider:
     surface: LowerSurface
     performance: dict      # from analyze()
-    shape: np.ndarray      # nose, tip, bend[3], and drop with an expansion upper surface
+    shape: np.ndarray      # see the module docstring
     starts: list           # best objective value from each starting shape
     legs: list = field(default_factory=list)  # from trim(), or pitch() if stability was asked for; one for each leg
 
@@ -103,6 +118,31 @@ def leading_edge_from_shape(shape, theta_s, length, n_points=31):
     return leading_edge_from_planform(y * scale, z * scale, theta_s), broken
 
 
+def osculating_shape(shape, theta_s, length, n_points=31):
+    """
+    Leading edge and cones for a shape vector with osculating=True (see the module docstring).
+
+    Returns
+    -------
+    tuple
+        (n_points, 3) leading edge, (n_points, 3) vertices of the cones, the
+        ShockCurve, and by how much the shape breaks the rules for a valid
+        waverider, 0 for a valid one.
+    """
+    width, rise, flat, *bend = shape
+    broken = max(0.05 - width, 0) + max(width - 2, 0) + max(-rise, 0) + max(-flat, 0) + max(flat - 0.9, 0)
+    if broken:
+        return None, None, None, broken
+    depth = length * np.tan(theta_s)
+    shock = ShockCurve(depth, width * length, rise * depth, flat * width * length)
+    f = np.linspace(0, 1, 5)
+    y = f * (rise - 1) + np.array([0, *bend, 0])
+    fine = 0.5 * (1 - np.cos(np.linspace(0, np.pi, n_points)))  # closer together at the nose and tip
+    front = PchipInterpolator(f, y)(fine) * depth
+    edge, vertex, broken = osculating_planes(front, fine * width * length, theta_s, shock)
+    return edge, vertex, shock, broken
+
+
 def fly(surface, flow, legs, flap=None, cg=None):
     """
     Performance on each leg, and L/D averaged over the distance flown.
@@ -127,8 +167,8 @@ def fly(surface, flow, legs, flap=None, cg=None):
 
 
 def optimize_waverider(condition, cone_angle, length, objective=None, limits=None,
-                       starts=STARTS, n_points=31, n_steps=25, max_iterations=600, edge_radius=0.0,
-                       expansion=False, legs=(), cg=None, flap=None):
+                       starts=None, n_points=31, n_steps=25, max_iterations=600, edge_radius=0.0,
+                       expansion=False, legs=(), cg=None, flap=None, osculating=False):
     """
     Finds the leading edge that maximizes an objective.
 
@@ -144,12 +184,12 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
         Quantity to maximize, from the dict that analyze() returns. The default
         is L_D, or L_D_flight if there are legs.
     limits : dict
-        {name: (lowest, highest)} for entries of that dict, or "span_to_length"
-        or "nose". Use None for no limit on one side. Entries that pitch()
+        {name: (lowest, highest)} for entries of that dict, or "span_to_length",
+        "nose" (one cone) or "flat" (osculating). Use None for no limit on one side. Entries that pitch()
         adds, such as "static_margin" and "x_trim", are allowed too. With legs
         they must hold on every leg, otherwise at the design point.
     starts : list
-        Shape vectors (nose, tip, bend[3]) to start from.
+        Shape vectors to start from, without the drop. The default is STARTS, or OSCULATING_STARTS.
     n_points, n_steps : int
         Resolution of the surface.
     max_iterations : int
@@ -173,6 +213,9 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
         balances, at the design point without incidence and on every leg.
         Shapes that the flap cannot balance are refused. Adds deflection_deg.
         About 10 times slower.
+    osculating : bool
+        Let the shock take other shapes than round, see hypyrider.osculating_cones.
+        cone_angle then sets the strength of the shock.
 
     Returns
     -------
@@ -184,6 +227,10 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
         If no start leads to a valid shape within the limits.
     """
     limits = limits or {}
+    if ("nose" if osculating else "flat") in limits:
+        raise ValueError("the nose can be limited only with a single cone, and flat only with osculating=True")
+    starts = starts or (OSCULATING_STARTS if osculating else STARTS)
+    n_shape = len(starts[0])
     objective = objective or (lambda performance: performance["L_D_flight" if legs else "L_D"])
     analyzer = ConicalFlowAnalyzer(condition.M, condition.gamma)
     theta_s = analyzer.shock_angle(cone_angle)
@@ -205,13 +252,18 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
 
     def build(shape):
         """The surface, its performance, that on each leg, and by how much the shape cannot be built."""
-        leading_edge, broken = leading_edge_from_shape(shape[:5], theta_s, length, n_points)
-        drop = shape[5] if len(shape) > 5 else 0.0
+        vertex = None
+        if osculating:
+            leading_edge, vertex, _, broken = osculating_shape(shape[:n_shape], theta_s, length, n_points)
+        else:
+            leading_edge, broken = leading_edge_from_shape(shape[:n_shape], theta_s, length, n_points)
+        drop = shape[n_shape] if len(shape) > n_shape else 0.0
         if drop < 0:
             broken += -drop
         if broken:
             return None, None, [], broken
-        surface = LowerSurface(trace_streamlines(flow_table, leading_edge, n_steps), flow_table)
+        grid = trace_streamlines(flow_table, leading_edge, n_steps, 0.0 if vertex is None else vertex)
+        surface = LowerSurface(grid, flow_table, vertex=vertex)
         if edge_radius:
             try:
                 surface = blunt_leading_edge(surface, edge_radius)
@@ -240,8 +292,8 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
         for name, (lowest, highest) in limits.items():
             if name == "span_to_length":
                 values = [performance["span"] / performance["length"]]
-            elif name == "nose":
-                values = [shape[0]]
+            elif name in ("nose", "flat"):
+                values = [shape[2 if name == "flat" else 0]]
             else:
                 values = [result[name] for result in (flights if flights and name in PITCH else [performance])]
             if lowest is not None:
@@ -279,7 +331,7 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
         if value < best_cost:
             best, best_cost = shape, value
 
-    if expansion and best is not None and best[5] > 0:
+    if expansion and best is not None and best[n_shape] > 0:
         n_characteristics = 60
         best = min([search(best, sizes=(0.01,))[0], *straight_shapes], key=cost)
     if best is None or excess(best, *build(best)[1:3]) > 1e-3:

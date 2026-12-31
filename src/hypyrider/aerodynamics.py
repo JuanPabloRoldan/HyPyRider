@@ -206,7 +206,11 @@ def upper_grid(surface):
 
 
 def lower_edge_conditions(surface, points, condition):
-    """Pressure (Pa), temperature (K) and Mach number at points on the lower surface, from the ray angle."""
+    """
+    Pressure (Pa), temperature (K) and Mach number on the lower surface at the design point.
+
+    points are positions relative to the vertex of the cone, as from surface.from_vertex().
+    """
     table = surface.flow_table
     rays = table["Theta (radians)"].values
     ray = np.arctan2(np.hypot(points[..., 1], points[..., 2]), points[..., 0])
@@ -302,10 +306,10 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True, flap=Non
     upper_area = upper_area * np.sign(upper_area[..., 1:2].sum())
 
     if flow is None:
-        p, T, M = lower_edge_conditions(surface, lower_centre, condition)
+        p, T, M = lower_edge_conditions(surface, surface.from_vertex(lower_centre), condition)
         upper_p, upper_T, upper_M = upper_edge_conditions(surface, condition)
     else:
-        p, T, M = flow.cell_conditions(lower_centre, condition, alpha_deg)
+        p, T, M = flow.cell_conditions(surface.from_vertex(lower_centre), condition, alpha_deg)
         upper_p, upper_T, upper_M = off_design_upper_conditions(surface, condition, alpha_deg)
     pressure = (_load((condition.p - p)[..., None] * lower_area, lower_centre)
                 + _load((condition.p - upper_p)[..., None] * upper_area, upper_centre))

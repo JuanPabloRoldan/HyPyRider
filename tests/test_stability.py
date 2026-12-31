@@ -5,8 +5,7 @@ from test_marching_euler import Cone
 from test_off_design_aerodynamics import flow_of, mach_4, tunnel  # noqa: F401
 from test_optimizer import QUICK, START
 
-from hypyrider.aerodynamics import FlightCondition, analyze, viscosity
-from hypyrider.atmosphere import R_AIR
+from hypyrider.aerodynamics import FlightCondition, analyze
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 from hypyrider.leading_edge import leading_edge_from_planform
 from hypyrider.leakage import _theory, marching_setup, smooth_blunt_waverider
@@ -182,31 +181,6 @@ def test_centre_of_pressure_and_neutral_point_in_the_tunnel(mach_4, mach, measur
     ours = pitch(surface, tunnel(mach), flow, 6.0, cg=(0.693, 0.0), step=2.0)
     assert np.isclose(ours["x_neutral"], x_neutral, atol=0.02)
     assert ours["static_margin"] < 0  # "longitudinally unstable at all Mach numbers studied", about this point
-
-
-def test_mach_6_model_of_another_design_method():
-    """
-    AIAA 98-0682: planform from Fig. 5(a), CL, CD and Cm about the nose from
-    Fig. 6. That model joins many cone flows and has an expanding upper
-    surface; ours is cut from one cone with the same planform and lower angle.
-    Ours lies 3 to 4.5% of the length too far aft. Part of that can be the height
-    of their reference point, which is not given: 0.1 lengths down is worth 0.02.
-    """
-    x, z = np.transpose([(0, 0), (0.0085, 0.0167), (0.062, 0.044), (0.115, 0.061), (0.611, 0.167), (1, 0.347)])
-    theta_s = ConicalFlowAnalyzer(6.0, 1.4).shock_angle(np.radians(12.5))
-    span = z[-1] * np.linspace(0, 1, 41)**1.3
-    x_edge = 2 / 3 + np.interp(span, z, x)  # the nose at 0.4 of the shock radius at the base
-    edge = np.column_stack([x_edge, -np.sqrt((x_edge * np.tan(theta_s))**2 - span**2), span])
-    surface = build_lower_surface(6.0, 1.4, theta_s, 0.4572 * edge, 25)
-    keel = surface.grid[0]
-    assert np.isclose(np.degrees(np.arctan2(keel[0, 1] - keel[-1, 1], np.ptp(keel[:, 0]))), 11.1, atol=0.3)
-    T = 500 / (1 + 0.2 * 6**2)
-    condition = FlightCondition(6.0, 2e6 / 0.3048 * viscosity(T) / (6 * np.sqrt(1.4 * R_AIR * T)) * R_AIR * T, T,
-                                T_wall=320)
-    flow = flow_of(surface, 6.0)
-    for alpha, CL, CD, Cm in ((0.4, 0.118, 0.0247, -0.0763), (4.7, 0.194, 0.053, -0.127), (9, 0.280, 0.0973, -0.186)):
-        CN = CL * np.cos(np.radians(alpha)) + CD * np.sin(np.radians(alpha))
-        assert 0.03 < analyze(surface, condition, flow, alpha)["x_cp"] + Cm / CN < 0.045
 
 
 # Bookkeeping and the optimizer

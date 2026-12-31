@@ -28,7 +28,7 @@ def _tangents(points):
     return _unit(np.gradient(points, s, axis=0, edge_order=2))
 
 
-def _sections(points, tangents, radius, flow_table, n_arc):
+def _sections(points, tangents, radius, flow_table, n_arc, vertex):
     """
     The cylinder at each leading-edge point, cut by the plane that holds the
     cone axis and that point. Its ends lie on the streamline and on the
@@ -38,18 +38,18 @@ def _sections(points, tangents, radius, flow_table, n_arc):
     """
     axis = np.array([1.0, 0, 0])
     radius = radius[:, None]
-    plane = _unit(np.cross(axis, points))
+    plane = _unit(np.cross(axis, points - vertex))
     upper = _unit(axis - _dot(tangents, axis) * tangents)
 
     # Direction of the lower surface: the chord from the sharp edge to the
     # point of contact, which depends on the direction. This settles quickly.
-    end = follow_streamlines(flow_table, points, points[:, 0] * (1 + 1e-3), 1)[:, -1]
+    end = follow_streamlines(flow_table, points, points[:, 0] + 1e-3 * (points - vertex)[:, 0], 1, vertex)[:, -1]
     for _ in range(4):
         chord = _unit(end - points)
         lower = _unit(chord - _dot(chord, tangents) * tangents)
         half_wedge = 0.5 * np.arccos(np.clip(_dot(upper, lower), -1, 1))
         setback = radius / np.tan(half_wedge) / _dot(chord, lower)
-        end = follow_streamlines(flow_table, points, points[:, 0] + (setback * chord)[:, 0], 4)[:, -1]
+        end = follow_streamlines(flow_table, points, points[:, 0] + (setback * chord)[:, 0], 4, vertex)[:, -1]
 
     bisector = _unit(upper + lower)
     centre = points + bisector * radius / np.sin(half_wedge)
@@ -98,25 +98,27 @@ def blunt_leading_edge(surface, radius, n_arc=16):
         raise ValueError("the edge radius must be positive")
     tangents = _tangents(points)
 
-    def sections(p, t, r):
-        arc = _sections(p, t, r, surface.flow_table, n_arc)
+    vertex = np.zeros_like(points) if surface.vertex is None else surface.vertex
+
+    def sections(p, t, r, v):
+        arc = _sections(p, t, r, surface.flow_table, n_arc, v)
         return arc, x_base - arc[:, [0, -1], 0].max(axis=1)
 
-    edge, room = sections(points, tangents, radius)
+    edge, room = sections(points, tangents, radius, vertex)
     if room[0] <= 0:
         raise ValueError(f"an edge radius of {radius[0]:g} does not fit: the vehicle is too thin at the centreline")
     if np.any(room <= 0):
         # The new tip lies between the last section that fits and the next.
         i = int(np.argmax(room <= 0)) - 1
-        polar = np.array([[np.hypot(y, z), np.arctan2(z, y)] for _, y, z in points[i:i + 2]])
+        polar = np.array([[np.hypot(y, z), np.arctan2(z, y)] for _, y, z in points[i:i + 2] - vertex[i]])
         low, width, tip, tip_radius = 0.0, 1.0, edge[:0], radius[:0]
         for _ in range(2):  # finds it to 1/256 of the gap
             f = low + width * np.arange(1, 17)[:, None] / 16
             r, azimuth = (polar[0] + f * (polar[1] - polar[0])).T
-            x = points[i, 0] * r / polar[0, 0]  # stays on the shock cone
+            x = (points[i, 0] - vertex[i, 0]) * r / polar[0, 0]  # stays on the shock cone
             radii = radius[i] + f[:, 0] * (radius[i + 1] - radius[i])
-            arcs, space = sections(np.column_stack([x, r * np.cos(azimuth), r * np.sin(azimuth)]),
-                                   _unit(tangents[i] + f * (tangents[i + 1] - tangents[i])), radii)
+            arcs, space = sections(np.column_stack([x, r * np.cos(azimuth), r * np.sin(azimuth)]) + vertex[i],
+                                   _unit(tangents[i] + f * (tangents[i + 1] - tangents[i])), radii, vertex[i])
             fits = int(np.argmax(space <= 0))
             if fits:
                 low, tip, tip_radius = f[fits - 1, 0], arcs[fits - 1:fits], radii[fits - 1:fits]
@@ -124,5 +126,7 @@ def blunt_leading_edge(surface, radius, n_arc=16):
         edge = np.concatenate([edge[:i + 1], tip])
         radius = np.concatenate([radius[:i + 1], tip_radius])
 
-    grid = follow_streamlines(surface.flow_table, edge[:, 0], x_base, n_steps)
-    return LowerSurface(grid, surface.flow_table, edge, radius)
+        vertex = np.concatenate([vertex[:i + 1], vertex[i:i + 1]])[:len(edge)]
+
+    grid = follow_streamlines(surface.flow_table, edge[:, 0], x_base, n_steps, vertex)
+    return LowerSurface(grid, surface.flow_table, edge, radius, vertex=None if surface.vertex is None else vertex)

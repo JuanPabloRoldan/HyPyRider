@@ -19,6 +19,7 @@ import numpy as np
 import pyvista as pv
 from matplotlib.animation import FuncAnimation, PillowWriter
 from matplotlib.colors import LinearSegmentedColormap, LogNorm, Normalize
+from scipy.interpolate import PchipInterpolator
 
 from hypyrider import optimizer
 from hypyrider.aerodynamics import FlightCondition, analyze, upper_edge_conditions, upper_grid, viscosity
@@ -32,6 +33,7 @@ from hypyrider.heating import heating
 from hypyrider.leakage import leakage_from_march, smooth_blunt_waverider
 from hypyrider.off_design_flow import OffDesignFlow
 from hypyrider.optimizer import leading_edge_from_shape, optimize_waverider
+from hypyrider.osculating_cones import ShockCurve, build_osculating_surface
 from hypyrider.stability import pitch, trim_with_flap
 from hypyrider.trajectory import entry_trajectory
 from hypyrider.waverider_geometry import build_lower_surface
@@ -439,7 +441,7 @@ def accuracy(out):
     figure.text(0.045, 0.925, "Mach 4 waverider against Navier-Stokes solutions", fontsize=15, fontweight="bold")
 
     ranges = (("Lift, Mach 4 waverider, CFD", -8, 8), ("Drag, Mach 4 waverider, CFD", -3, 3),
-              ("Lift, Mach 6 waverider, tunnel", -12, 12), ("Drag, Mach 6 waverider, tunnel", -13, 13),
+              ("Lift, Mach 6 waverider, tunnel", -3, 3), ("Drag, Mach 6 waverider, tunnel", -3, 3),
               ("Lift, Mach 4 design at Mach 2.3, tunnel", 0, 6),
               ("Laminar heating, cones, tunnel", -6, 13), ("Same at 5 to 20° incidence, tunnel", -7, 9),
               ("Same at low density, tunnel", 10, 40),
@@ -504,8 +506,7 @@ PRESSURES = LinearSegmentedColormap.from_list("pressures", [BACK, "#0e3d7e", "#2
 PRESSURE_NORM = LogNorm(0.5, 5)
 
 
-def cross_section(ax, M_flight):
-    result = marched(M_flight)
+def cross_section(ax, result):
     field, march = result["march"].field, result["march"]
     y, z = march.y[-1], march.z[-1]
     for sign in (1, -1):
@@ -526,13 +527,59 @@ def leakage(out):
     for i, (M_flight, text) in enumerate(((8, "Design speed: the shock meets the edges"),
                                           (4, "Half of it: the shock is wider, and pressure escapes"))):
         ax = figure.add_axes((0.02 + i * 0.49, 0.2, 0.47, 0.6))
-        lift = cross_section(ax, M_flight)
+        lift = cross_section(ax, marched(M_flight))
         print(f"  Mach {M_flight}: lift ratio {lift:.3f}")
         figure.text(0.02 + i * 0.49, 0.915, f"Mach {M_flight}", fontsize=17, fontweight="bold")
         figure.text(0.02 + i * 0.49, 0.845, text, fontsize=13.5, color=MUTED)
     colour_bar(figure, (0.36, 0.075, 0.28, 0.025), PRESSURES, PRESSURE_NORM, "Pressure over freestream",
                [0.5, 1, 2, 4])
     figure.savefig(out / "leakage.png", dpi=125)
+
+
+def osculating_vehicle():
+    """A vehicle under a shock that is flat over the middle half."""
+    theta_s = ConicalFlowAnalyzer(M, 1.4).shock_angle(CONE)
+    depth, half_span = LENGTH * np.tan(theta_s), 0.38 * LENGTH
+    f = np.linspace(0, 1, 151)**1.3
+    y = PchipInterpolator(np.linspace(0, 1, 5), [0, -0.05, -0.2, -0.4, -0.6])(f) * depth
+    shock = ShockCurve(depth, half_span, 0.4 * depth, 0.5 * half_span)
+    return build_osculating_surface(M, 1.4, theta_s, y, f * half_span, shock, 40)
+
+
+def shock_sheet(surface):
+    """The shock from the leading edge to the base."""
+    edge, base = surface.grid[:, 0], surface.grid[0, -1, 0]
+    vertex = np.zeros_like(edge) if surface.vertex is None else surface.vertex
+    foot = vertex + (edge - vertex) * ((base - vertex[:, 0]) / (edge - vertex)[:, 0])[:, None]
+    return sheet(np.stack([edge, foot], axis=1)), np.concatenate([foot[::-1] * [1, 1, -1], foot[1:]])
+
+
+def osculating(out):
+    """The same view of a vehicle from one cone and of one from many, with the marched flow at the base."""
+    flow = OffDesignFlow(M, 1.4, ConicalFlowAnalyzer(M, 1.4).shock_angle(CONE))
+    figure = plt.figure(figsize=(16, 9.2))
+    for i, (name, text, surface) in enumerate((
+            ("One cone", "A round shock, and flow that fans out", vehicle(sharp=True)),
+            ("Many cones", "A shock you draw, here flat in the middle, with even flow", osculating_vehicle()))):
+        plotter = scene((1500, 860))
+        solid(plotter, surface)
+        shock, rim = shock_sheet(surface)
+        for part in shock:
+            plotter.add_mesh(part, color="#6aabf1", opacity=0.25, smooth_shading=True)
+        plotter.add_mesh(pv.lines_from_points(rim), color="#6aabf1", line_width=6)
+        base, middle = surface.grid[0, -1, 0], surface.grid[..., 1].mean()
+        left = 0.01 + 0.49 * i
+        picture_axes(figure, (left, 0.44, 0.48, 0.46),
+                     shoot(plotter, (base - 17, middle - 11, 17), (base - 4.4, middle - 0.4, 0), 1.75))
+        ax = figure.add_axes((left + 0.015, 0.1, 0.45, 0.33))
+        result = leakage_from_march(smooth_blunt_waverider(surface, M, 1.4, LENGTH / 600), flow, M, n_out=60)
+        cross_section(ax, result)
+        ax.set(xlim=(-4.1, 4.1))
+        figure.text(left + 0.01, 0.945, name, fontsize=17, fontweight="bold")
+        figure.text(left + 0.01, 0.905, text, fontsize=13.5, color=MUTED)
+    colour_bar(figure, (0.36, 0.045, 0.28, 0.016), PRESSURES, PRESSURE_NORM, "Pressure over freestream at the base",
+               [0.5, 1, 2, 4])
+    figure.savefig(out / "osculating.png", dpi=125)
 
 
 CG_HEIGHT = -0.03
@@ -712,9 +759,9 @@ def tiles(out):
     plot_tile(out / "tile_inlet.png", duct)
 
 
-IMAGES = {"hero": hero, "tiles": tiles, "how_it_works": how_it_works, "shapes": shapes, "optimizer": optimizer_run,
-          "off_design": off_design, "leakage": leakage, "stability": stability, "flaps": flaps,
-          "expansion": expansion, "heating": heating_picture, "inlet": inlet, "accuracy": accuracy}
+IMAGES = {"hero": hero, "tiles": tiles, "how_it_works": how_it_works, "shapes": shapes, "osculating": osculating,
+          "optimizer": optimizer_run, "off_design": off_design, "leakage": leakage, "stability": stability,
+          "flaps": flaps, "expansion": expansion, "heating": heating_picture, "inlet": inlet, "accuracy": accuracy}
 
 if __name__ == "__main__":
     folder = Path(sys.argv[1] if len(sys.argv) > 1 else "docs/images")

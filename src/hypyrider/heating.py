@@ -374,14 +374,15 @@ def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT, flo
         s = _distance(grid)
         if region == "lower":
             # Streamlines stay near planes through the cone axis, so they spread with the distance from it
-            spacing = np.hypot(grid[..., 1], grid[..., 2])
-            spacing = 0.5 * (spacing[:-1] + spacing[1:])
+            spacing = surface.axis_distance
+            spacing = 2 / (1 / spacing[:-1] + 1 / spacing[1:])  # the mean curvature, if neighbours have other cones
+            seen = surface.from_vertex(centre)
             if flow is None:
-                p, T, M = lower_edge_conditions(surface, centre, condition)
+                p, T, M = lower_edge_conditions(surface, seen, condition)
             else:
-                p, T, M = flow.cell_conditions(centre, condition, alpha_deg)
+                p, T, M = flow.cell_conditions(seen, condition, alpha_deg)
                 if alpha_deg:
-                    curvature = flow.crossflow_curvature(centre.reshape(-1, 3), condition.M, alpha_deg)
+                    curvature = flow.crossflow_curvature(seen.reshape(-1, 3), condition.M, alpha_deg)
                     spacing = spacing * crossflow_spread(
                         spacing, s, curvature.reshape(M.shape) / (condition.gamma * M**2))
         else:
