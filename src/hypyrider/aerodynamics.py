@@ -233,7 +233,7 @@ def upper_edge_conditions(surface, condition):
     return condition.p * T_ratio**(gamma / (gamma - 1)), condition.T * T_ratio, M
 
 
-def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True):
+def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True, flap=None):
     """
     Forces and size of the whole vehicle, both halves included.
 
@@ -255,6 +255,9 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True):
         Reduce the pressure forces for the pressure that escapes around the
         leading edge below the design Mach number, see leakage_factors().
         Only with a flow.
+    flap : Flap
+        Adds the loads on a pair of flaps behind the base, see hypyrider.flaps.
+        Areas, length and volume stay those of the vehicle without them.
 
     Returns
     -------
@@ -275,8 +278,12 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True):
         pressure, where the force crosses y = 0. x_centroid and y_centroid are
         the centroid of the volume, which is the centre of gravity if the
         density is uniform.
+
+        With a flap also flap_separation: True if the boundary layer is likely
+        to separate at it, which the loads do not allow for.
     """
     # These modules build on this one
+    from hypyrider.flaps import flap_load
     from hypyrider.heating import edge_friction
     from hypyrider.leakage import leakage_factors
     from hypyrider.upper_surface import off_design_upper_conditions
@@ -332,14 +339,22 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True):
                              lift_factor * pressure[3])
     base_force = _load((1 - condition.base_pressure_ratio) * condition.p * base_area * [1, 0, 0], base_centre)
     pressure = pressure + base_force
+    outline = np.concatenate([lower.reshape(-1, 3), upper_edge] + ([] if surface.edge is None else [*surface.edge]))
+    length = np.ptp(outline[:, 0])
+    extra = {}
+    if flap is not None:
+        load = flap_load(flap, lower, upper, tuple(v[:, -1] for v in (p, T, M)),
+                         tuple(v[:, -1] for v in (upper_p, upper_T, upper_M)), condition, length)
+        base_force = base_force - load["covered"]
+        pressure = pressure + load["pressure"] - load["covered"]
+        friction = friction + load["friction"]
+        extra["flap_separation"] = load["separation"]
     total = pressure + friction
 
     # The integrals of 1, x and y over the volume. Faces in planes through the axis add nothing
     volume, *first_moments = (
         2 * sum(np.sum(np.sum(area * centre, axis=-1) * weight(centre)) for area, centre in faces)
         for weight in (lambda c: 1 / 3, lambda c: c[..., 0] / 4, lambda c: c[..., 1] / 4))
-    outline = np.concatenate([lower.reshape(-1, 3), upper_edge] + ([] if surface.edge is None else [*surface.edge]))
-    length = np.ptp(outline[:, 0])
     nose = np.array([outline[:, 0].min(), upper_edge[0, 1]])
     centroid = (np.array(first_moments) / volume - nose) / length
     scale = 2 / (condition.dynamic_pressure * planform)
@@ -355,7 +370,7 @@ def analyze(surface, condition, flow=None, alpha_deg=0.0, leakage=True):
             "length": length, "span": 2 * outline[:, 2].max(),
             "thickness": base[0, 1, 1] - base[0, 0, 1], "planform_area": planform, "wetted_area": wetted,
             "base_area": 2 * base_area[..., 0].sum(),
-            "volume": volume, "volumetric_efficiency": volume**(2 / 3) / planform}
+            "volume": volume, "volumetric_efficiency": volume**(2 / 3) / planform, **extra}
 
 
 def trim(surface, condition, flow, lift=None, lowest=-4.0, highest=12.0):
