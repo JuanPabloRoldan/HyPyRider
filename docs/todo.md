@@ -44,7 +44,6 @@ Roughly in the order they would help a vehicle design.
 
 ## Housekeeping
 
-- [ ] **`interface/README.md` is out of date.** It says that neither code writes the format, and names a test file and an example that are not in this repository.
 - [ ] **Two sentences in limits.md point nowhere.** "The gains of 9% above" and "the shapes above", under expansion upper surfaces, mean a table that is now in the [manual](manual/upper-surface.md).
 - [ ] **Typed-in ranges.** The accuracy ranges in `accuracy.png` are copied by hand into `examples/docs_images.py`, so they can drift from the tests.
 - [ ] **One Python version in CI.** Only 3.12 is tested, although newer versions are allowed. The dependencies in `pyproject.toml` have no lowest versions.
