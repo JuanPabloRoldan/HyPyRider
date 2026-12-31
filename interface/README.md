@@ -1,10 +1,10 @@
 # aerotherm v0.1: file handoff between HyPyRider and the TPS code
 
-Status: proposal. Neither code writes or reads it yet. `aerotherm.py` validates a folder and converts it to
-the inputs today's `ablate` app takes. `test_aerotherm.py` has 4 tests, all passing.
+Status: HyPyRider writes this format with `export_case` in `hypyrider.aerotherm_export`. No heat-shield code has read
+one of its cases yet. `aerotherm.py` validates a folder and converts it to the inputs that the `ablate` app takes.
+Both are tested in `tests/test_aerotherm_export.py`, which runs in CI.
 
 The codes exchange files and never import each other. One folder is one case. SI units throughout.
-Suggested owner of this spec and validator: the TPS repo. HyPyRider keeps a pinned copy and runs `check` in CI.
 
 ## Aero to TPS
 
@@ -43,18 +43,14 @@ That paper does not state its enthalpy datum. 298.15 K is our assumption.
   such as a leading edge whose radius is comparable to the TPS thickness.
 - Leave recession columns blank, not zero, until recession is modelled.
 
-## What today's ablate cannot take
+## What the heat-shield code must accept
 
-Read from `vega/ablate` at moose-mailbox 21e7653:
-- `recovery_temperature` is one constant, but it varies along a trajectory. The BC declares it controllable. The
-  `SurfaceEnergyBalanceFlux` postprocessor does not, so a MOOSE Control would leave the energy budget inconsistent.
-- `h0 = q_cw / (cp_e (T_r - T_ref))` is singular as T_r approaches 300 K. The converter sets q to 0 there and counts
-  any heated points it drops.
-- There is no time-dependent wall pressure and no radiation input.
-
-Cleanest fix: have the BC and the postprocessor take `CH0(t)`, `h_r(t)`, `p_w(t)` and `q_rad(t)` as MOOSE Functions.
+`CH0`, `h_r`, `p_w` and `q_rad` all vary with time along a flight. The converter in `aerotherm.py` is a stopgap for a
+code that takes only a cold-wall heat flux and a recovery temperature:
+- It rebuilds the film coefficient as `h0 = q_cw / (cp_e (T_r - T_ref))`, which is singular as T_r approaches 300 K.
+  It sets q to 0 there and counts any heated points it drops.
+- It passes on no wall pressure and no radiation.
 
 ## Examples
-- `examples/ablation_workshop_2_1`: published boundary condition, passes `check`. Good first shared test.
-- `examples/hypyrider_m10_today`: what HyPyRider can fill now. It fails `check` on purpose, because there is no heating
-  model. Its pressures use the corrected ray-angle lookup, not HyPyRider's current output.
+- `examples/ablation_workshop_2_1`: published boundary condition, passes `check`. A good first shared test.
+- `python examples/export_heating.py`, from the top folder: writes two HyPyRider cases, a cruise point and a glide.
