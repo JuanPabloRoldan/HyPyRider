@@ -64,12 +64,14 @@ class ConicalFlowAnalyzer:
                 - Theta (radians): Cone angle in radians.
                 - V_r: Radial velocity component (normalized).
                 - V_theta: Tangential velocity component (normalized).
+            Its attrs hold the Mach number "M" and "gamma" it is for.
         """
         # Solve for cone angle and initial velocity components
         theta_c, V_r0, V_theta0 = self.solve_taylor_maccoll(theta_s)
 
         # Tabulate results from shock to cone
         df = self.tm_solver.tabulate_from_shock_to_cone(theta_s, theta_c, V_r0, V_theta0)
+        df.attrs = {"M": float(self.M1), "gamma": float(self.gamma)}
         return df
 
     def shock_angle(self, theta_c: float) -> float:

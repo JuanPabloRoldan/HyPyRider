@@ -40,6 +40,7 @@ from hypyrider.aerodynamics import FlightCondition, analyze, trim
 from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 from hypyrider.leading_edge import leading_edge_from_planform
+from hypyrider.leakage import LOWEST_MACH
 from hypyrider.off_design_flow import OffDesignFlow
 from hypyrider.osculating_cones import ShockCurve, osculating_planes
 from hypyrider.stability import pitch, trim_with_flap
@@ -204,7 +205,8 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
     legs : list of Leg
         Flight conditions away from the design point to optimize for. Adds
         L_D_flight, see fly(), to the performance. Shapes that cannot fly a leg
-        are refused. The design point only counts if it is one of the legs.
+        are refused. The design point only counts if it is one of the legs. No
+        leg may be below half the design Mach number, see leakage_factors().
     cg : tuple of float, or "centroid"
         Centre of gravity for the stability limits, see pitch(). By default it
         is wherever the vehicle balances, on each leg.
@@ -231,6 +233,9 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
         raise ValueError("the nose can be limited only with a single cone, and flat only with osculating=True")
     starts = starts or (OSCULATING_STARTS if osculating else STARTS)
     n_shape = len(starts[0])
+    slowest = min((leg.condition.M for leg in legs), default=condition.M)
+    if slowest < LOWEST_MACH * condition.M * (1 - 1e-9):
+        raise ValueError(f"a leg at Mach {slowest:g} is below half the design Mach number, where the lift is not known")
     objective = objective or (lambda performance: performance["L_D_flight" if legs else "L_D"])
     analyzer = ConicalFlowAnalyzer(condition.M, condition.gamma)
     theta_s = analyzer.shock_angle(cone_angle)

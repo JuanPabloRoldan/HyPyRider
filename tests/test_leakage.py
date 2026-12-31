@@ -68,3 +68,19 @@ def test_analyze_applies_it_to_pressure_only():
     assert np.isclose(with_leakage["CD_pressure"], factor * without["CD_pressure"])
     assert with_leakage["CD_friction"] == without["CD_friction"]
     assert with_leakage["CL"] < without["CL"]
+
+
+def test_fit_is_refused_outside_its_runs():
+    """The fit would turn the lift negative at Mach 1.5, and at half the design Mach number for very narrow shapes."""
+    with pytest.raises(ValueError, match="half the design Mach number"):
+        leakage_factors(sharp(), 3.9, 1.4)
+    condition = FlightCondition.at_altitude(2.0, 15e3)
+    with pytest.raises(ValueError, match="leakage=False"):
+        analyze(sharp(), condition, FLOW)
+    assert analyze(sharp(), condition, FLOW, leakage=False)["CL"] > 0
+
+    edge, _ = leading_edge_from_shape((0.5, 0.2, 0, 0, 0), THETA_S, 1.0)
+    narrow = build_lower_surface(8.0, 1.4, THETA_S, edge, 20)
+    with pytest.raises(ValueError, match="too narrow"):
+        leakage_factors(narrow, 4.0, 1.4)
+    assert leakage_factors(narrow, 8.0, 1.4) == pytest.approx((1, 1), abs=1e-4)

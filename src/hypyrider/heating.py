@@ -33,6 +33,7 @@ from hypyrider.aerodynamics import (
     _distance,
     _load,
     _wind,
+    check_design,
     cylinder_pressure,
     lower_edge_conditions,
     reference_state,
@@ -353,6 +354,7 @@ def heating(surface, condition, attachment_line_limit=ATTACHMENT_LINE_LIMIT, flo
     """
     if alpha_deg and flow is None:
         raise ValueError("incidence needs the off-design flow")
+    check_design(surface, condition, flow)
 
     def rows(region, centre, area, s, radius, CH0, h_r, p, turbulent):
         size = np.linalg.norm(area, axis=-1)

@@ -10,7 +10,7 @@ A vehicle designed for Mach 8, at 30 km.
 
 ## Fly away from the design point
 
-`analyze(surface, condition, flow, alpha_deg)` gives lift and drag away from the design point, with `flow = OffDesignFlow(M_design, gamma, theta_s)`. `trim` finds the angle of attack for a given lift, or for the best L/D. Against NASA CFD of a Mach 4 waverider from -4 to 8 degrees, lift is within 8% and drag within 3%. Below the design Mach number, pressure leaks around the edge. `analyze` takes that off with a fast fit (`leakage=False` leaves it out). At Mach 2.3, lift is then within 6% of the tunnel data.
+`analyze(surface, condition, flow, alpha_deg)` gives lift and drag away from the design point, with `flow = OffDesignFlow(M_design, gamma, theta_s)`. `trim` finds the angle of attack for a given lift, or for the best L/D. Against NASA CFD of a Mach 4 waverider from -4 to 8 degrees, lift is within 8% and drag within 3%. Below the design Mach number, pressure leaks around the edge. `analyze` takes that off with a fast fit (`leakage=False` leaves it out). The fit reaches down to half the design Mach number; below that you get an error. At Mach 2.3, lift is then within 6% of the tunnel data.
 
 ## Pressure that leaks around the edge
 
