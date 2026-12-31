@@ -75,10 +75,30 @@ The Mach 6 model joins many cone flows and has an expanding upper surface, which
 | Air flowing sideways around the body at incidence | On a whole cone our lift slope is 5% (Mach 12) to 28% (Mach 4, 7.5° cone) too steep (test). On waveriders the sharp edges hold most of the flow in, and lift agrees much better, see above | NASA SP-3007, exact to first order in incidence |
 | Leakage moving the center of pressure | 0.003 to 0.013 forward at 0.6 times the design Mach number, 0.006 aft at most at and above it. `leakage_from_march` gives it as `shift` for one shape; `analyze` leaves it out | Our marched flows of three shapes |
 | Hot-air chemistry | The nose-up moment of the first Shuttle entry was off by about 0.03, on a blunt vehicle at much higher speed. We have no number for a waverider | [NASA study of the Shuttle's trim](https://ntrs.nasa.gov/citations/19970009643) |
-| Flaps, engine, nozzle, pitch damping, roll and yaw | Not modelled | TP-3559, section 8 |
+| Engine, nozzle, pitch damping, roll and yaw | Not modelled. Flaps are, see [below](#flaps) | TP-3559, section 8 |
 | Above Mach 6 | No measured moment of a waverider was found | |
 
 A static margin smaller than about 0.02 is inside these errors.
+
+## Flaps
+
+Each strip of a flap turns the flow ahead of it through a shock or an expansion. Nothing was fitted to these measurements.
+
+| Compared with | Conditions | Ours |
+| --- | --- | --- |
+| Flap on a plate, [NASA TN D-4308](https://ntrs.nasa.gov/citations/19680007907) Fig. 9 (test) | Mach 8, 20 and 30°, no separation | Pressure within 5%. With some separation the measured peak was up to 58% above the shock value |
+| Ailerons of a waverider, [NASA TP-3559](https://ntrs.nasa.gov/citations/19960045290) Fig. 43 (test) | Mach 2.3 to 4.63, 20° down | Moment 1 to 18% low |
+| Its elevons, behind the thick middle of the base (test) | Same | Moment 1 to 37% high, worst at 8° incidence |
+| Tail of an all-body aircraft, [NASA TN D-6577](https://ntrs.nasa.gov/citations/19720002396) Fig. 8 (test) | Mach 5.4 to 10.6, 6.5 and 15° up | Moment 14 to 22% low. The tail is taken to be alone in the freestream |
+
+So give a flap at least a third more power than the calculation asks for. The waverider comparison uses a shape of the same size and cone, without the canopy and engine of the model, and flap chords scaled from a drawing. No test of a flap on a waverider above Mach 4.63 was found.
+
+| Left out or uncertain | Size | Evidence |
+| --- | --- | --- |
+| Separation ahead of the flap | Not in the loads; `flap_separation` warns. Turbulent flow holds to 12.5° at Mach 1.6 and 24° at Mach 4. The value at Mach 4 is kept above that, which is cautious. Laminar flow separates after a degree or two | [NASA Memo 1-21-59A](https://ntrs.nasa.gov/citations/19980230682) Figs. 9 and 11, TN D-4308 Fig. 28. How large the separated region gets needs CFD or a test |
+| Heating of the flap | Not modelled. Expect far more than on the surface ahead of it | [NASA TN D-5899](https://ntrs.nasa.gov/citations/19700023517): with transitional separation, the peak behind reattachment was about twice what turbulent theory gives |
+| Flow around the ends of a flap, hinge gaps, thick boundary layers | Not separated from the differences above | |
+| Hot-air chemistry | See the Shuttle's trim above: its body flap had to deflect twice as far as planned | [NASA study of the Shuttle's trim](https://ntrs.nasa.gov/citations/19970009643) |
 
 ## Heating
 

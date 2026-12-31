@@ -19,7 +19,8 @@ so flat that shapes with spans from 0.7 to 2.3 lengths differ by 2% or less at
 Mach 8, and the best nose position runs to the edge of the allowed range.
 
 Nothing keeps the best shape stable unless you ask: limit static_margin for a
-given centre of gravity, see hypyrider.stability.
+given centre of gravity, see hypyrider.stability. Give a flap to compare shapes
+as they fly, balanced.
 """
 from dataclasses import dataclass, field
 
@@ -32,7 +33,7 @@ from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 from hypyrider.leading_edge import leading_edge_from_planform
 from hypyrider.off_design_flow import OffDesignFlow
-from hypyrider.stability import pitch
+from hypyrider.stability import pitch, trim_with_flap
 from hypyrider.upper_surface import add_expansion_surface
 from hypyrider.waverider_geometry import LowerSurface, trace_streamlines
 
@@ -43,8 +44,9 @@ STARTS = [
     (0.6, 0.8, -0.05, -0.05, 0.0),
 ]
 START_DROP = 0.2
-# What pitch() adds to analyze(). With legs, limits on these hold on every leg
-PITCH = {"x_trim", "x_neutral", "x_cg", "y_cg", "static_margin", "Cm_cg", "CN_alpha", "Cm_alpha", "Cm_cg_alpha"}
+# What pitch() and trim_with_flap() add to analyze(). With legs, limits on these hold on every leg
+PITCH = {"x_trim", "x_neutral", "x_cg", "y_cg", "static_margin", "Cm_cg", "CN_alpha", "Cm_alpha", "Cm_cg_alpha",
+         "deflection_deg"}
 INVALID = 1e12  # cost of a shape that cannot be built, far above any that can
 
 
@@ -101,14 +103,23 @@ def leading_edge_from_shape(shape, theta_s, length, n_points=31):
     return leading_edge_from_planform(y * scale, z * scale, theta_s), broken
 
 
-def fly(surface, flow, legs):
+def fly(surface, flow, legs, flap=None, cg=None):
     """
     Performance on each leg, and L/D averaged over the distance flown.
 
+    With a flap the vehicle is balanced about cg on every leg, see trim_with_flap().
+
     Drag times distance adds up, so at constant weight the average of D/L counts.
     """
-    results = [trim(surface, leg.condition, flow, leg.lift) if leg.alpha_deg is None else
-               {**analyze(surface, leg.condition, flow, leg.alpha_deg), "alpha_deg": leg.alpha_deg} for leg in legs]
+    def at(leg):
+        if flap is not None:
+            lift = leg.lift if leg.alpha_deg is None else None
+            return trim_with_flap(surface, leg.condition, flow, flap, cg, lift, leg.alpha_deg)
+        if leg.alpha_deg is None:
+            return trim(surface, leg.condition, flow, leg.lift)
+        return {**analyze(surface, leg.condition, flow, leg.alpha_deg), "alpha_deg": leg.alpha_deg}
+
+    results = [at(leg) for leg in legs]
     distances = np.array([leg.distance for leg in legs])
     if min(result["CL"] for result in results) <= 0:
         raise ValueError("the vehicle has no lift on one of the legs")
@@ -117,7 +128,7 @@ def fly(surface, flow, legs):
 
 def optimize_waverider(condition, cone_angle, length, objective=None, limits=None,
                        starts=STARTS, n_points=31, n_steps=25, max_iterations=600, edge_radius=0.0,
-                       expansion=False, legs=(), cg=None):
+                       expansion=False, legs=(), cg=None, flap=None):
     """
     Finds the leading edge that maximizes an objective.
 
@@ -157,6 +168,11 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
     cg : tuple of float, or "centroid"
         Centre of gravity for the stability limits, see pitch(). By default it
         is wherever the vehicle balances, on each leg.
+    flap : Flap
+        Needs a cg. Every shape is then compared with the flap set so that it
+        balances, at the design point without incidence and on every leg.
+        Shapes that the flap cannot balance are refused. Adds deflection_deg.
+        About 10 times slower.
 
     Returns
     -------
@@ -173,14 +189,16 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
     theta_s = analyzer.shock_angle(cone_angle)
     flow_table = analyzer.tabulate_tm_shock_to_cone(theta_s)
 
+    if flap is not None and cg is None:
+        raise ValueError("a flap needs a centre of gravity to balance the vehicle about; give cg")
     pitching = cg is not None or bool(PITCH & set(limits))
     flow = OffDesignFlow(condition.M, condition.gamma, theta_s) if legs or pitching else None
 
     n_characteristics = 20  # coarse while searching, typically within 1% on L/D
 
     def fly_all(surface):
-        results, L_D = fly(surface, flow, legs)
-        if pitching:
+        results, L_D = fly(surface, flow, legs, flap, cg)
+        if pitching and flap is None:
             results = [{**pitch(surface, leg.condition, flow, result["alpha_deg"], cg),
                         "alpha_deg": result["alpha_deg"]} for leg, result in zip(legs, results)]
         return results, L_D
@@ -206,7 +224,10 @@ def optimize_waverider(condition, cone_angle, length, objective=None, limits=Non
             return None, None, [], drop
         flights = []
         try:
-            performance = pitch(surface, condition, flow, cg=cg) if pitching else analyze(surface, condition)
+            if flap is not None:
+                performance = trim_with_flap(surface, condition, flow, flap, cg, alpha_deg=0.0)
+            else:
+                performance = pitch(surface, condition, flow, cg=cg) if pitching else analyze(surface, condition)
             if legs:
                 flights, performance["L_D_flight"] = fly_all(surface)
         except ValueError:  # the shock detaches, or the lift is out of reach

@@ -78,12 +78,12 @@ result = pitch(surface, condition, flow, alpha_deg=2.0, cg=(0.60, -0.03))
 result["x_trim"]         # where the center of gravity must be to balance without flaps
 result["x_neutral"]      # stable only if the center of gravity is ahead of this
 result["static_margin"]  # x_neutral - x_cg, positive is stable
-result["Cm_cg"]          # moment that flaps would have to cancel, positive nose-up
+result["Cm_cg"]          # moment that a flap would have to cancel, positive nose-up
 ```
 
 Positions are fractions of the length from the nose, x back and y up. `cg="centroid"` takes the center of the volume, as if the density were uniform. Without `cg`, it is placed where the vehicle balances.
 
-Expect a waverider with a uniform density to be unstable. For the shapes in the table below, the center of the volume sits at 0.70 to 0.75 of the length and the neutral point at 0.56 to 0.66. Heavy parts must go forward, or flaps and a control system must hold it. NASA measured its Mach 4 waveriders to be longitudinally unstable too, and names moving the center of gravity as one remedy ([TP-3559](https://ntrs.nasa.gov/citations/19960045290), section 8.2).
+Expect a waverider with a uniform density to be unstable. For the shapes in the table below, the center of the volume sits at 0.70 to 0.75 of the length and the neutral point at 0.56 to 0.66. Heavy parts must go forward, or [flaps](#add-flaps) and a control system must hold it. NASA measured its Mach 4 waveriders to be longitudinally unstable too, and names moving the center of gravity as one remedy ([TP-3559](https://ntrs.nasa.gov/citations/19960045290), section 8.2).
 
 The optimizer can move the neutral point back, which costs little. For a 10 m vehicle at Mach 8 and 30 km (7 degree cone, turbulent, at least 10 m³, span at most 0.8 lengths):
 
@@ -100,6 +100,55 @@ best = optimize_waverider(design, cone_angle, length, cg=(0.60, -0.03),
 ```
 
 With `legs`, limits on `static_margin`, `x_trim`, `x_neutral` and `Cm_cg` hold on every leg. None of these shapes is both balanced and stable without flaps: `x_trim` lies 0.006 to 0.008 behind `x_neutral`. That gap is smaller than the error of the method, so treat them as neutral at best.
+
+### Add flaps
+
+A flap behind the base balances the vehicle, so the center of gravity no longer has to sit at one exact place:
+
+```python
+from hypyrider.flaps import Flap
+from hypyrider.stability import trim_with_flap
+
+flap = Flap(chord=0.1, inner=0.0, outer=1.0)  # over the length and the half-span
+result = trim_with_flap(surface, condition, flow, flap, cg=(0.58, -0.02), lift=96000)
+result["alpha_deg"], result["deflection_deg"]  # found together; positive is trailing edge down
+result["static_margin"]                        # with the flap held still
+result["flap_separation"]                      # True: do not trust the flap's loads
+```
+
+Give `alpha_deg` instead of `lift` to fix the angle, or neither for the best L/D. `analyze` and `pitch` take a `flap` too, held at its own `deflection_deg`. `trailing_edge` sets how high the trailing edge sits, from 0 (in line with the lower surface, the default) to 1 (level with the top). Coefficients stay on the planform area without flaps.
+
+The 20 m³ vehicle of the first table at Mach 8 and 30 km, with a full-span flap of a tenth of its length, always at the lift of the plain vehicle (96 kN, L/D 6.03, volume 21.5 m³):
+
+| Center of gravity | Flap | L/D | Static margin |
+| --- | --- | --- | --- |
+| 0.56 | 14.6° up | 5.79 | 0.007 |
+| 0.58 | 3.9° up | 5.96 | 0.004 |
+| 0.60 | 2.1° up | 5.98 | -0.010 |
+| 0.62 | 0.7° up | 5.94 | -0.025 |
+| 0.65 | 1.0° down | 5.78 | -0.047 |
+| 0.70, uniform density | 3.1° down | 5.43 | -0.081 |
+
+So the flap balances all of these, but it does not make an aft center of gravity stable. That still needs a control system that moves the flap all the time.
+
+The optimizer can compare shapes as they fly, balanced by the flap. It is about ten times slower, 1 to 2 minutes for the default starts:
+
+```python
+best = optimize_waverider(design, cone_angle, length, cg=(0.60, -0.02), flap=Flap(0.1),
+                          limits={"volume": (10, None), "static_margin": (0.02, None)})
+```
+
+For the same 10 m, Mach 8 vehicle, with a span of at most 0.8 lengths, this gives shapes that are balanced and stable by the full 0.02:
+
+| Center of gravity | Volume at least | Static margin at least | L/D | Volume | Flap |
+| --- | --- | --- | --- | --- | --- |
+| 0.60 | 20 m³ | no limit (it lands at -0.005) | 5.85 | 20.0 m³ | 3.3° up |
+| 0.60 | 10 m³ | 0.02 | 5.51 | 13.6 m³ | 11.1° up |
+| 0.58 | 20 m³ | 0.02 | 5.15 | 20.1 m³ | 15.4° up |
+
+A margin of 0.02 is about the error of the method. Some starting shapes cannot be balanced at all and lead nowhere, so keep several.
+
+A flap never gets less than the base pressure on either face. With the default `base_pressure_ratio` of 1, one that turns away from the flow gains nothing from suction. How flaps compare with tests is in [limits.md](limits.md#flaps).
 
 ### Expansion upper surface off design
 
@@ -165,6 +214,7 @@ Some things need full CFD or a test, and are not attempted: how large a separate
 | Lower-surface flow at other Mach numbers and incidence (estimate) | `off_design_flow` | NASA SP-3004 cone tables, oblique shock |
 | Lift, drag with skin friction, volume and areas of the whole vehicle, at any Mach number and incidence | `aerodynamics` | Momentum balance, flat-plate friction laws, NASA CFD and tunnel data at Mach 2.3 to 6 |
 | Pitching moment, center of pressure, neutral point and static margin | `aerodynamics`, `stability` | Angular momentum balance, exact cone tables (NASA SP-3007), SU2, NASA tunnel data at Mach 2.3 to 4.6 |
+| Flaps: loads, moment, separation warning, and trim with angle of attack and flap together | `flaps`, `stability` | A flap at Mach 8 (NASA TN D-4308), elevons and ailerons of a waverider at Mach 2.3 to 4.6 (NASA TP-3559), a tail at Mach 5.4 to 10.6 (NASA TN D-6577) |
 | Upper surface shaped by an expansion, as an option | `upper_surface` | Parabolic boattail of NACA TN 2972, Prandtl-Meyer flow, mass and momentum balance |
 | Blunt leading edge of a given radius: shape, lift and drag | `blunt_leading_edge`, `aerodynamics` | Closed-form cylinder forces, cylinder tests at Mach 6.86 (NACA TN 3861), blunt waveriders from a NASA design code |
 | Heating of the surfaces, the blunt edge and the nose: film coefficient and recovery enthalpy | `heating` | Cone tests at Mach 10.6, the Reentry F flight at Mach 20, swept-cylinder tests at Mach 4 and 8, exact boundary-layer solutions (NACA Report 1379), a NASA waverider design code |
