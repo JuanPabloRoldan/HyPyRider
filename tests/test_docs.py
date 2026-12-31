@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 MANUAL = ROOT / "docs" / "manual"
 PAGES = sorted(path for path in MANUAL.glob("*.md") if path.name != "README.md")
-DOCUMENTS = [ROOT / "README.md", ROOT / "docs" / "limits.md", MANUAL / "README.md", *PAGES]
+DOCUMENTS = [ROOT / "README.md", ROOT / "docs" / "limits.md", ROOT / "docs" / "todo.md", MANUAL / "README.md", *PAGES]
 
 
 def text(path):
