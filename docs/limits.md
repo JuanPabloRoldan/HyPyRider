@@ -126,6 +126,7 @@ So give a flap at least a third more power than the calculation asks for. The wa
 | Sides of the blunt edge | 20% low to 13% high laminar, up to 23% high turbulent (test) | [NACA RM A55H31](https://ntrs.nasa.gov/citations/19930088843), [NASA TN D-3094](https://ntrs.nasa.gov/citations/19660002863) |
 | Where the flow turns turbulent | Several times the heating between laminar and turbulent. It is an input | Our own runs. Compare both cases |
 | Heating at incidence on a real waverider | Unknown. Cones are within 9% up to 20° (test) | No published data was found |
+| Heating on [osculating-cone](#osculating-cones) shapes | Unknown. The method is the same as for one cone, and a round shock gives the same heating as one cone within 0.5% (test). Sideways flow between strips, which could thin or thicken the boundary layer, is left out | We compared no heating measurement or CFD for such a shape |
 
 ## Expansion upper surfaces
 
