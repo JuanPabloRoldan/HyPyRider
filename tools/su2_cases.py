@@ -12,7 +12,8 @@ march it starts a little behind the nose, where the freestream comes in, and
 covers one half of the vehicle. In SU2 lift is along z and span along y.
 
 expected.csv holds the marched forces on the same stretch, without friction,
-in SU2's coefficients (reference area 1 m^2, one half of the vehicle).
+in SU2's coefficients (reference area 1 m^2, one half of the vehicle). SU2's
+CMy is the pitching moment about the cone vertex, 10 m ahead of the sharp nose.
 """
 import argparse
 import csv
@@ -41,6 +42,10 @@ FREESTREAM_OPTION= TEMPERATURE_FS
 FREESTREAM_PRESSURE= {p}
 FREESTREAM_TEMPERATURE= {T}
 REF_AREA= 1.0
+REF_LENGTH= 1.0
+REF_ORIGIN_MOMENT_X= 0.0
+REF_ORIGIN_MOMENT_Y= 0.0
+REF_ORIGIN_MOMENT_Z= 0.0
 REF_DIMENSIONALIZATION= FREESTREAM_VEL_EQ_MACH
 MARKER_SYM= ( symmetry )
 MARKER_FAR= ( farfield, inlet )

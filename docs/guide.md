@@ -67,6 +67,42 @@ best = optimize_waverider(design, cone_angle, length, legs=legs, limits=limits)
 
 Each leg is flown at its best angle of attack, at a given `lift` or at a fixed `alpha_deg`, and the average L/D over the distance is maximized. The design Mach number and cone angle stay as you set them, so try a few.
 
+### Will it hold that angle?
+
+`trim` finds the angle that gives enough lift. It does not check that the vehicle stays there. `pitch` does:
+
+```python
+from hypyrider.stability import pitch
+
+result = pitch(surface, condition, flow, alpha_deg=2.0, cg=(0.60, -0.03))
+result["x_trim"]         # where the center of gravity must be to balance without flaps
+result["x_neutral"]      # stable only if the center of gravity is ahead of this
+result["static_margin"]  # x_neutral - x_cg, positive is stable
+result["Cm_cg"]          # moment that flaps would have to cancel, positive nose-up
+```
+
+Positions are fractions of the length from the nose, x back and y up. `cg="centroid"` takes the center of the volume, as if the density were uniform. Without `cg`, it is placed where the vehicle balances.
+
+Expect a waverider with a uniform density to be unstable. For the shapes in the table below, the center of the volume sits at 0.70 to 0.75 of the length and the neutral point at 0.56 to 0.66. Heavy parts must go forward, or flaps and a control system must hold it. NASA measured its Mach 4 waveriders to be longitudinally unstable too, and names moving the center of gravity as one remedy ([TP-3559](https://ntrs.nasa.gov/citations/19960045290), section 8.2).
+
+The optimizer can move the neutral point back, which costs little. For a 10 m vehicle at Mach 8 and 30 km (7 degree cone, turbulent, at least 10 m³, span at most 0.8 lengths):
+
+| Neutral point at least | L/D | Volume |
+| --- | --- | --- |
+| no limit (it lands at 0.56) | 6.04 | 21.7 m³ |
+| 0.62 | 5.97 | 14.3 m³ |
+| 0.64 | 5.94 | 13.8 m³ |
+| 0.66 | 5.87 | 11.9 m³ |
+
+```python
+best = optimize_waverider(design, cone_angle, length, cg=(0.60, -0.03),
+                          limits={"volume": (10, None), "static_margin": (0.02, None)})
+```
+
+With `legs`, limits on `static_margin`, `x_trim`, `x_neutral` and `Cm_cg` hold on every leg. None of these shapes is both balanced and stable without flaps: `x_trim` lies 0.006 to 0.008 behind `x_neutral`. That gap is smaller than the error of the method, so treat them as neutral at best.
+
+### Expansion upper surface off design
+
 An expansion upper surface keeps its design-point expansion angle at other Mach numbers and at incidence (`off_design_upper_conditions`). Against the method of characteristics on the same wall, designed for Mach 8 and flown at Mach 4 to 12, the suction is 3% low to 11% high. At incidence it is exact only for a planar expansion.
 
 ## Heating
@@ -128,6 +164,7 @@ Some things need full CFD or a test, and are not attempted: how large a separate
 | Pressure, lift and drag coefficients on a surface mesh | `lower_surface_pressure_solver` | Oblique shock at the leading edge |
 | Lower-surface flow at other Mach numbers and incidence (estimate) | `off_design_flow` | NASA SP-3004 cone tables, oblique shock |
 | Lift, drag with skin friction, volume and areas of the whole vehicle, at any Mach number and incidence | `aerodynamics` | Momentum balance, flat-plate friction laws, NASA CFD and tunnel data at Mach 2.3 to 6 |
+| Pitching moment, center of pressure, neutral point and static margin | `aerodynamics`, `stability` | Angular momentum balance, exact cone tables (NASA SP-3007), SU2, NASA tunnel data at Mach 2.3 to 4.6 |
 | Upper surface shaped by an expansion, as an option | `upper_surface` | Parabolic boattail of NACA TN 2972, Prandtl-Meyer flow, mass and momentum balance |
 | Blunt leading edge of a given radius: shape, lift and drag | `blunt_leading_edge`, `aerodynamics` | Closed-form cylinder forces, cylinder tests at Mach 6.86 (NACA TN 3861), blunt waveriders from a NASA design code |
 | Heating of the surfaces, the blunt edge and the nose: film coefficient and recovery enthalpy | `heating` | Cone tests at Mach 10.6, the Reentry F flight at Mach 20, swept-cylinder tests at Mach 4 and 8, exact boundary-layer solutions (NACA Report 1379), a NASA waverider design code |

@@ -24,7 +24,7 @@ from functools import lru_cache
 import numpy as np
 from scipy.interpolate import CubicSpline
 
-from hypyrider.aerodynamics import FlightCondition, _cells, _edge_cells, upper_grid
+from hypyrider.aerodynamics import FlightCondition, _cells, _edge_cells, _load, upper_grid
 from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 from hypyrider.marching_euler import Body, march
@@ -90,7 +90,7 @@ def _start(surface, M, gamma, lowest):
 
 
 def _theory(surface, flow, M, gamma, alpha_deg, x_from, x_to):
-    """Force on half of the vehicle between two stations as analyze() sees it, over freestream pressure."""
+    """Load on half of the vehicle between two stations as analyze() sees it, over freestream pressure; see _load()."""
     def share(grid):
         x = np.stack([grid[:-1, :-1, 0], grid[1:, :-1, 0], grid[:-1, 1:, 0], grid[1:, 1:, 0]])
         low, high = x.min(axis=0), x.max(axis=0)
@@ -100,14 +100,15 @@ def _theory(surface, flow, M, gamma, alpha_deg, x_from, x_to):
     area, centre, _ = _cells(surface.grid)
     area = area * -np.sign(area[..., 1:2].sum())
     p = flow.cell_conditions(centre, condition, alpha_deg)[0]
-    force = -np.sum(((p - 1) * share(surface.grid))[..., None] * area, axis=(0, 1))
+    load = _load(((1 - p) * share(surface.grid))[..., None] * area, centre)
     top = upper_grid(surface)
-    area, _, _ = _cells(top)
+    area, centre, _ = _cells(top)
     area = area * np.sign(area[..., 1:2].sum())
     p = flat_upper_surface(M, gamma, alpha_deg)["p_ratio"]
-    force -= (p - 1) * np.sum(share(top)[..., None] * area, axis=(0, 1))
+    load += _load((1 - p) * share(top)[..., None] * area, centre)
     area, Cp = _edge_cells(surface.edge, condition, alpha_deg)
-    return force - 0.5 * gamma * M**2 * np.sum((Cp * share(surface.edge))[..., None] * area, axis=(0, 1))
+    push = -0.5 * gamma * M**2 * Cp * share(surface.edge)
+    return load + _load(push[..., None] * area, _cells(surface.edge)[1])
 
 
 def marching_setup(surface, M, gamma, alpha_deg, start_mach=1.6):
@@ -141,7 +142,8 @@ def leakage_from_march(surface, flow, M, alpha_deg=0.0, n_out=30, start_mach=1.6
     -------
     dict
         "lift" and "drag", each the marched pressure force over that of
-        analyze(); "compared_from" (x where the comparison starts) and
+        analyze(); "shift", how much further aft the centre of pressure lies
+        than in analyze(), over the length; "compared_from" (x where the comparison starts) and
         "march", the MarchResult.
     """
     gamma = flow.gamma
@@ -149,9 +151,15 @@ def leakage_from_march(surface, flow, M, alpha_deg=0.0, n_out=30, start_mach=1.6
     result = march(body, M, x_start, body.x_end, np.radians(alpha_deg), gamma, n_out=n_out, n_around=2 * n_out,
                    depth=depth, **options)
     first = np.searchsorted(result.x, x_start + 0.1 * (body.x_end - surface.grid[0, 0, 0]))
-    marched = result.force[-1] - result.force[first]
+    marched = np.append(result.force, result.moment[:, None], axis=1)
+    marched = marched[-1] - marched[first]
     theory = _theory(surface, flow, M, gamma, alpha_deg, result.x[first], body.x_end)
     a = np.radians(alpha_deg)
-    lift, drag = np.array([-np.sin(a), np.cos(a), 0]), np.array([np.cos(a), np.sin(a), 0])
+    lift, drag = np.array([-np.sin(a), np.cos(a), 0, 0]), np.array([np.cos(a), np.sin(a), 0, 0])
+    y = surface.edge[0, -1, 1]
+
+    def centre_of_pressure(load):
+        return (y * load[0] - load[3]) / load[1]
+    shift = (centre_of_pressure(marched) - centre_of_pressure(theory)) / np.ptp(surface.grid[0, :, 0])
     return {"lift": marched @ lift / (theory @ lift), "drag": marched @ drag / (theory @ drag),
-            "compared_from": result.x[first], "march": result}
+            "shift": shift, "compared_from": result.x[first], "march": result}
