@@ -728,7 +728,7 @@ def tiles(out):
     plot_tile(out / "tile_optimize.png", planforms)
 
     def section(ax):
-        cross_section(ax, 8)
+        cross_section(ax, marched(8))
         ax.set(ylim=(-3.35, -3.35 + 6.4 * TILE[1] / TILE[0]))
         ax.figure.set_facecolor(ax.get_facecolor())
     plot_tile(out / "tile_forces.png", section)
