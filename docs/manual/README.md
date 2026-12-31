@@ -1,6 +1,6 @@
 # Manual
 
-One page for each thing HyPyRider can do: a picture, how to use it, what to watch for, and its modules with what each was checked against. The [front page](../../README.md) is the short version. [limits.md](../limits.md) has the accuracy figures and everything the method leaves out.
+One page for each thing HyPyRider can do: a picture, how to use it, what to watch for, and its modules with what each was checked against. The [front page](../../README.md) is the short version. [limits.md](../limits.md) has the accuracy figures and everything the method leaves out, and [todo.md](../todo.md) lists known problems and next steps.
 
 | Page | What it covers |
 | --- | --- |
@@ -30,6 +30,6 @@ Give each new capability a place in the same pull request as its code:
 2. **Modules.** Every new module gets a row in the module table of its page.
 3. **Picture.** Add a function to `examples/docs_images.py` that draws it from HyPyRider's own results.
 4. **Front page.** Only a new page adds to it: one tile, with a picture without text and one sentence. Numbers and details stay in the manual.
-5. **Limits.** Accuracy and what is left out go in [limits.md](../limits.md).
+5. **Limits.** Accuracy and what is left out go in [limits.md](../limits.md). What you leave for later goes in [todo.md](../todo.md).
 
 `tests/test_docs.py` fails if a module, page, tile or picture is missing, or a link is broken.

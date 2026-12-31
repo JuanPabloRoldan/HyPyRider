@@ -119,7 +119,7 @@ More to run, in [examples/](examples):
 
 <img src="docs/images/accuracy.png" alt="Lift and drag against NASA CFD, and the range of differences from published measurements" width="100%">
 
-The sources are NASA and NACA reports, listed in [limits.md](docs/limits.md) with everything the method leaves out. The main gap: no force data was found above Mach 6 for a waverider with a published shape. There, HyPyRider is only checked against design codes that use the same theory.
+The sources are NASA and NACA reports, listed in [limits.md](docs/limits.md) with everything the method leaves out. The main gap: no force data was found above Mach 6 for a waverider with a published shape. There, HyPyRider is only checked against design codes that use the same theory. Known problems and next steps are in [todo.md](docs/todo.md).
 
 ## Develop
 
