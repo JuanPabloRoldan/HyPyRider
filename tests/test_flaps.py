@@ -176,7 +176,7 @@ def test_trim_with_flap_says_what_is_out_of_reach(vehicle):
 
 
 def test_optimizer_finds_a_balanced_and_stable_shape():
-    """Without a flap no shape was found that is both, see docs/guide.md."""
+    """Without a flap no shape was found that is both, see docs/manual/stability.md."""
     limits = {"volume": (8, None), "span_to_length": (None, 0.8), "static_margin": (0.01, None)}
     leg = Leg(FlightCondition.at_altitude(6.0, 26000), alpha_deg=1.0)
     best = optimize_waverider(CONDITION, np.radians(7), 10, limits=limits, cg=(0.59, -0.02), flap=Flap(0.1),
