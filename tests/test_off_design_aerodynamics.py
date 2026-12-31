@@ -64,28 +64,6 @@ def test_leakage_far_below_the_design_mach_number(mach_4):
         assert analyze(mach_4[0], tunnel(2.3), mach_4[1], alpha, leakage=False)["CL"] / measured > 1.1
 
 
-def test_against_a_mach_6_waverider():
-    """
-    AIAA 98-0682, Fig. 6: a Mach 6 model 18 in long, 12.07 in wide, with a
-    planform of 98.62 in^2 and a lower surface at about 11.1 deg. It was drawn
-    from many cones, so ours is a different shape with the same size and lower
-    angle. The upper surfaces differ, so only positive incidence is compared.
-    Its Reynolds number is taken as 2e6 per foot (the tests ran from 1 to 4e6).
-    """
-    T = 500 / (1 + 0.2 * 6**2)
-    rho = 2e6 / 0.3048 * viscosity(T) / (6 * np.sqrt(1.4 * R_AIR * T))
-    condition = FlightCondition(6.0, rho * R_AIR * T, T, T_wall=320)
-    surface = optimize_waverider(condition, np.radians(13), 0.4572, starts=[START], **QUICK, limits={
-        "span_to_length": (0.665, 0.675), "planform_area": (0.0627, 0.0655)}).surface
-    keel = surface.grid[0]
-    assert np.isclose(np.degrees(np.arctan2(keel[0, 1] - keel[-1, 1], np.ptp(keel[:, 0]))), 11.1, atol=0.4)
-    flow = flow_of(surface, 6.0)
-    for alpha, CL, CD in ((0.35, 0.118, 0.0247), (3.5, 0.174, 0.0445), (5.7, 0.215, 0.0625), (9, 0.280, 0.0973)):
-        ours = analyze(surface, condition, flow, alpha)
-        assert np.isclose(ours["CL"], CL, rtol=0.12)
-        assert np.isclose(ours["CD"], CD, rtol=0.13)
-
-
 def test_design_point_is_recovered(mach_4):
     surface, flow = mach_4
     design = analyze(surface, cockrell_condition())

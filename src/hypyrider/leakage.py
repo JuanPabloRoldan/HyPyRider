@@ -62,7 +62,13 @@ def leakage_factors(surface, M, gamma, alpha_deg=0.0):
 
 
 def smooth_blunt_waverider(surface, M_design, gamma, radius, n_edge=201, n_steps=60, n_arc=48):
-    """The same sharp waverider with more, evenly spaced points along its leading edge, and that edge rounded."""
+    """
+    The same sharp waverider with more, evenly spaced points along its leading edge, and that edge rounded.
+
+    A surface from many cones is only rounded, so build it with that many points.
+    """
+    if surface.vertex is not None:
+        return blunt_leading_edge(surface, radius, n_arc)
     x, y, z = surface.grid[:, 0].T
     theta_s = surface.flow_table["Theta (radians)"].iloc[-1]
     azimuth, r = np.arctan2(z, -y), np.hypot(y, z)
@@ -99,7 +105,7 @@ def _theory(surface, flow, M, gamma, alpha_deg, x_from, x_to):
     condition = FlightCondition(M, 1.0, 220.0, gamma)
     area, centre, _ = _cells(surface.grid)
     area = area * -np.sign(area[..., 1:2].sum())
-    p = flow.cell_conditions(centre, condition, alpha_deg)[0]
+    p = flow.cell_conditions(surface.from_vertex(centre), condition, alpha_deg)[0]
     load = _load(((1 - p) * share(surface.grid))[..., None] * area, centre)
     top = upper_grid(surface)
     area, centre, _ = _cells(top)

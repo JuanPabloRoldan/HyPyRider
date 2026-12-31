@@ -17,7 +17,7 @@ from stl import mesh
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
 
 
-def follow_streamlines(flow_table, points, x_end, n_steps=50):
+def follow_streamlines(flow_table, points, x_end, n_steps=50, vertex=(0.0, 0.0, 0.0)):
     """
     Follows the streamline through each point to a given x.
 
@@ -39,19 +39,23 @@ def follow_streamlines(flow_table, points, x_end, n_steps=50):
         Where to stop, one value or one per point.
     n_steps : int
         Steps along each streamline.
+    vertex : array of float
+        Vertex of the cone, (3,), or (n, 3) if every point has its own.
 
     Returns
     -------
     np.ndarray
         (n, n_steps + 1, 3) grid of points.
     """
+    vertex = np.broadcast_to(np.asarray(vertex, dtype=float), np.shape(points))
     rays, V_r, V_theta = (flow_table[c].values for c in ("Theta (radians)", "V_r", "V_theta"))
 
     def slope(theta):
         v_r, v_t = np.interp(theta, rays, V_r), np.interp(theta, rays, V_theta)
         return v_t * np.cos(theta) / (v_r * np.cos(theta) - v_t * np.sin(theta))
 
-    x, y, z = np.asarray(points, dtype=float).T
+    x, y, z = (np.asarray(points, dtype=float) - vertex).T
+    x_end = x_end - vertex[:, 0]
     radius = np.hypot(y, z)
     theta = np.arctan2(radius, x)
     h = np.log(x_end / x) / n_steps
@@ -67,10 +71,10 @@ def follow_streamlines(flow_table, points, x_end, n_steps=50):
         thetas.append(theta)
 
     scale = x_steps * np.tan(np.column_stack(thetas)) / radius[:, None]
-    return np.stack([x_steps, y[:, None] * scale, z[:, None] * scale], axis=-1)
+    return np.stack([x_steps, y[:, None] * scale, z[:, None] * scale], axis=-1) + vertex[:, None]
 
 
-def trace_streamlines(flow_table, leading_edge, n_steps=50):
+def trace_streamlines(flow_table, leading_edge, n_steps=50, vertex=(0.0, 0.0, 0.0)):
     """
     Traces the streamline from every leading-edge point to the base plane.
 
@@ -82,6 +86,8 @@ def trace_streamlines(flow_table, leading_edge, n_steps=50):
         (n, 3) points on the shock cone. The largest x is the base plane.
     n_steps : int
         Steps along each streamline.
+    vertex : array of float
+        As for follow_streamlines().
 
     Returns
     -------
@@ -90,7 +96,7 @@ def trace_streamlines(flow_table, leading_edge, n_steps=50):
         base plane is repeated.
     """
     leading_edge = np.asarray(leading_edge, dtype=float)
-    x, y, z = leading_edge.T
+    x, y, z = (leading_edge - vertex).T
     theta_s = flow_table["Theta (radians)"].iloc[-1]
     # The tolerance admits fitted curves; the velocity just behind the shock is
     # used for a point slightly outside it.
@@ -98,7 +104,7 @@ def trace_streamlines(flow_table, leading_edge, n_steps=50):
     if off_shock > 0.1:
         raise ValueError(f"the leading edge strays {off_shock:.3f} deg from the "
                          f"{np.degrees(theta_s):.3f} deg shock cone")
-    return follow_streamlines(flow_table, leading_edge, x.max(), n_steps)
+    return follow_streamlines(flow_table, leading_edge, leading_edge[:, 0].max(), n_steps, vertex)
 
 
 def _triangulate(sheets, both_sides):
@@ -153,12 +159,37 @@ class LowerSurface:
     a blunt leading edge, edge[i, k] is point k around the edge, from the lower
     surface to the upper surface. A sharp surface has no edge. Without an upper
     surface, the vehicle has a freestream-aligned one.
+
+    The flow is that of one cone with its vertex at the origin, or, with
+    vertex, that of a different cone for every streamline; see
+    hypyrider.osculating_cones.
     """
     grid: np.ndarray
     flow_table: pd.DataFrame  # Taylor-Maccoll solution from cone to shock
     edge: np.ndarray | None = None
     edge_radius: np.ndarray | None = None  # one value per row of edge
     upper: UpperSurface | None = None
+    vertex: np.ndarray | None = None  # (n, 3), the cone of each row of grid
+
+    def from_vertex(self, centres):
+        """
+        Directions in which the cone sees the cells of grid, as (..., 3)
+        vectors of any length. The flow depends on nothing else.
+
+        With one cone these are the given cell centres. With many, a cell lies
+        between two cones and gets the mean direction of its corners.
+        """
+        if self.vertex is None:
+            return centres
+        seen = self.grid - self.vertex[:, None]
+        seen = seen / np.linalg.norm(seen, axis=-1, keepdims=True)
+        return 0.25 * (seen[:-1, :-1] + seen[:-1, 1:] + seen[1:, :-1] + seen[1:, 1:])
+
+    @property
+    def axis_distance(self):
+        """Distance of every grid point from the axis of its cone."""
+        seen = self.grid if self.vertex is None else self.grid - self.vertex[:, None]
+        return np.hypot(seen[..., 1], seen[..., 2])
 
     @property
     def upper_edge(self):

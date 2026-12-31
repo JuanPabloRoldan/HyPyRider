@@ -11,7 +11,7 @@ HyPyRider answers in milliseconds by using exact conical flow, flat-plate bounda
 | Navier-Stokes solutions, [NASA-TM-109739](https://ntrs.nasa.gov/citations/19940029612) Fig. 5.14 (test) | Mach 4 design, -4 to 8° incidence | Lift within 8%, drag within 3% |
 | Wind-tunnel model, same report Fig. 5.16 (test) | Same vehicle at Mach 3.5 to 4.63 | Lift at 4 and 8° within 5%, best L/D within 9% |
 | Same (test) | Same vehicle at Mach 2.3 | Lift at 4 and 8° within 6%. It was 14 to 15% high before the leakage model |
-| Wind-tunnel model, [AIAA 98-0682](https://ntrs.nasa.gov/citations/20040087268) Fig. 6 (test) | Mach 6, 0 to 9° | Lift within 12%, drag within 13%, for a different shape of the same size and lower angle |
+| Wind-tunnel model, [AIAA 98-0682](https://ntrs.nasa.gov/citations/20040087268) Fig. 6 (test) | Mach 6, 0 to 9° | Lift within 3%, drag within 3%, for the model redrawn from its figures, see [below](#osculating-cones) |
 
 No force data above Mach 6 was found for a waverider whose shape is published. There, HyPyRider is only checked against other design codes that use the same theory ([CR-189587](https://ntrs.nasa.gov/citations/19920015437), [CR-189586](https://ntrs.nasa.gov/citations/19920012972)).
 
@@ -56,6 +56,22 @@ What stays open:
 - **Friction.** A boundary layer thickens the edge. `tools/su2_cases.py` writes viscous SU2 cases for three edge radii to measure that.
 - **Expansion upper surfaces.** The fit comes from freestream-aligned ones.
 
+## Osculating cones
+
+The method treats each strip of the vehicle by itself. Where the shock changes from flat to curved, neighbouring strips have different pressures, and the real flow evens them out sideways.
+
+| Compared with | Conditions | Ours |
+| --- | --- | --- |
+| One cone, or a wedge (test) | A round shock, and a flat one | The same |
+| Our marched flow, no friction (one shape is a test) | Seven shapes for Mach 4 to 10, at the design point | Lift 0 to 6% too high, drag 1 to 5% too high, center of pressure within 0.006. Pressure at the base mostly within 10%, 24% off at worst (Mach 4) |
+| Same | Three of them at 4°, and at 0.6 times the design Mach number | Lift up to 6% too high at 4°. Below the design Mach number, `leakage_factors` is within 2% on lift and 4% on drag, although it was fitted to single cones |
+| Mach 6 tunnel model, [AIAA 98-0682](https://ntrs.nasa.gov/citations/20040087268) (test) | 0 to 9° | Lift and drag within 3%. Pressure at nine taps 13% low to 2% high, and within 5% of the design code of the model |
+
+- **Published accuracy.** [Chauffour's thesis](https://hdl.handle.net/1903/1829) (University of Maryland, 2004) compares osculating-cone designs at Mach 3 to 15 with Euler solutions: lift and drag within 0.5% without a pressure correction, with the pressure differences between strips mattering below about Mach 4 to 5. Its shapes are not given in numbers, so we could not repeat them. The larger differences above are for our own shapes and solver, which also rounds the edge.
+- **The Mach 6 model is redrawn, not given.** We read its front view and planform from drawings and bent the shock until both fitted. The planform area then came out 2% larger and the volumetric efficiency within 2% of the published values. Its upper surface is our guess between the drawn nose and base.
+- **How flat the shock really is.** In the marched flow under a shock drawn flat over half the span, the air within 1 m of the centerline moves sideways by less than 0.4°, against 1.9° under a single cone. The shock itself lies about 11% higher in the middle than drawn. Most of that comes from starting the march 1 m behind the nose. Allowing for it leaves about 4%. An inlet needs a check with full CFD.
+- **Not possible.** A shock that curves the other way (hollow side down) needs converging flow instead of cones and is refused.
+
 ## Pitching moment and stability
 
 Positions are fractions of the vehicle length. None of the measurements were used to fit anything.
@@ -66,9 +82,9 @@ Positions are fractions of the vehicle length. None of the measurements were use
 | Exact flow over cones, [NASA SP-3007](https://ntrs.nasa.gov/citations/19640015103) Table 2 (test) | Marched flow, 10° cone at 2° incidence, Mach 4 and 8 | Lift slope within 2%, center of pressure within 0.002 |
 | SU2, a separate CFD code without friction (test) | Mach 8 waverider at Mach 8 and 4, 0 to 4° | Center of pressure: marched flow within 0.001, fast method within 0.01 |
 | Wind-tunnel model, [NASA TP-3559](https://ntrs.nasa.gov/citations/19960045290) Fig. 27 (test) | Mach 4 design at Mach 2.3 to 4.63, 4 and 8° | Center of pressure within 0.01, neutral point within 0.016 |
-| Wind-tunnel model, [AIAA 98-0682](https://ntrs.nasa.gov/citations/20040087268) Fig. 6 (test) | Mach 6, 0 to 9° | Center of pressure 0.03 to 0.045 too far aft, for a different shape with the same planform and lower angle |
+| Wind-tunnel model, [AIAA 98-0682](https://ntrs.nasa.gov/citations/20040087268) Fig. 6 (test) | Mach 6, 0 to 9° | Center of pressure 0.045 to 0.055 too far aft, or about 0.02 if the reference point lies 0.15 lengths below the nose |
 
-The Mach 6 model joins many cone flows and has an expanding upper surface, which HyPyRider cannot draw. The report also leaves out the height of its reference point, which could be worth 0.02. The shape of the Mach 4 model is not published either; ours has the same size, cone and volume.
+The Mach 6 report takes moments about the nose but does not give the height of that point, and 0.15 lengths is only our guess, near its balance. Redrawing the model with [osculating cones](#osculating-cones) did not close this gap, so the shape is not the reason for it. We cannot tell the reference point and an error of ours apart. The moment changes with the normal force about as measured (0.67 against 0.63). The shape of the Mach 4 model is not published either; ours has the same size, cone and volume.
 
 | Left out or uncertain | Size | Evidence |
 | --- | --- | --- |

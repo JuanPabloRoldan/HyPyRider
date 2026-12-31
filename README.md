@@ -40,7 +40,7 @@ Each picture leads to its page in the [manual](docs/manual/README.md), with how 
   <tr>
     <td width="50%" valign="top">
       <a href="docs/manual/shape.md"><img src="docs/images/tile_shape.png" alt="Shape" width="100%"></a>
-      <br><b><a href="docs/manual/shape.md">Shape</a></b><br>Cut a vehicle out of the flow behind a shock, with a sharp or rounded edge.
+      <br><b><a href="docs/manual/shape.md">Shape</a></b><br>Cut a vehicle out of the flow behind a round shock or one you draw, with a sharp or rounded edge.
     </td>
     <td width="50%" valign="top">
       <a href="docs/manual/optimize.md"><img src="docs/images/tile_optimize.png" alt="Optimize" width="100%"></a>
