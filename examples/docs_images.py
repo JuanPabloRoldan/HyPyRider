@@ -1,10 +1,12 @@
-"""Draws the images in the README. HyPyRider computes every shape and number in them, except that the
-measured values and accuracy ranges in accuracy.png are copied from tests/ and docs/.
+"""Draws the pictures in the README and the manual.
 
-    python examples/readme_images.py [output folder] [image ...]
+    python examples/docs_images.py [output folder] [image ...]
 
-Without image names it draws them all, in about a minute. Needs `pip install -e ".[plot]"` and, on a
-machine without a screen, the libosmesa6 package.
+Without image names it draws them all, in about two minutes. The tiles in the README are one image name,
+"tiles". Needs `pip install -e ".[plot]"` and, on a machine without a screen, the libosmesa6 package.
+
+HyPyRider computes every shape and number in them, except that the measured values and accuracy ranges in
+accuracy.png are copied from tests/ and docs/.
 """
 import sys
 from functools import cache
@@ -25,9 +27,12 @@ from hypyrider.atmosphere import R_AIR
 from hypyrider.blunt_leading_edge import blunt_leading_edge
 from hypyrider.busemann_inlet import design_busemann_inlet
 from hypyrider.conical_flow_analyzer import ConicalFlowAnalyzer
+from hypyrider.flaps import Flap, _faces
 from hypyrider.heating import heating
+from hypyrider.leakage import leakage_from_march, smooth_blunt_waverider
 from hypyrider.off_design_flow import OffDesignFlow
 from hypyrider.optimizer import leading_edge_from_shape, optimize_waverider
+from hypyrider.stability import pitch, trim_with_flap
 from hypyrider.trajectory import entry_trajectory
 from hypyrider.waverider_geometry import build_lower_surface
 
@@ -326,35 +331,49 @@ def heating_picture(out):
     figure.savefig(out / "heating.png", dpi=125)
 
 
-def expansion(out):
+TOP_NORM = Normalize(0.4, 1)
+
+
+@cache
+def optimized_top(expanding):
     """Two optimized vehicles of the same volumetric efficiency; the grids are coarse to save time."""
-    options = {"limits": LIMITS, "starts": optimizer.STARTS[1:2], "n_points": 17, "n_steps": 12, "max_iterations": 200}
+    return optimize_waverider(CONDITION, CONE, LENGTH, expansion=expanding, limits=LIMITS, n_points=17, n_steps=12,
+                              starts=optimizer.STARTS[1:2], max_iterations=200)
+
+
+def expanding_top(plotter, expanding):
+    """The pressure on top. Moves the vehicle so that its base is where that of vehicle() is."""
+    surface = optimized_top(expanding).surface
+    pressure = np.broadcast_to(upper_edge_conditions(surface, CONDITION)[0] / CONDITION.p,
+                               [n - 1 for n in upper_grid(surface).shape[:2]])
+    keel = vehicle().grid[0, -1] - surface.grid[0, -1]
+    for part in sheet(upper_grid(surface), pressure):
+        plotter.add_mesh(part.translate(keel), scalars="value", cmap=BLUES, clim=(TOP_NORM.vmin, TOP_NORM.vmax),
+                         show_scalar_bar=False, smooth_shading=True, ambient=0.6, diffuse=0.45)
+    for part in base_face(surface):
+        plotter.add_mesh(part.translate(keel), color="#474747", ambient=0.5)
+
+
+def expansion(out):
     figure = plt.figure(figsize=(16, 5.2))
-    norm = Normalize(0.4, 1)
+    base, low, _ = vehicle().grid[0, -1]
     for i, title in enumerate(("Straight along the flow", "Shaped by an expansion")):
-        best = optimize_waverider(CONDITION, CONE, LENGTH, expansion=bool(i), **options)
-        surface = best.surface
-        pressure = np.broadcast_to(upper_edge_conditions(surface, CONDITION)[0] / CONDITION.p,
-                                   [n - 1 for n in upper_grid(surface).shape[:2]])
-        print(f"  L/D {best.performance['L_D']:.3f}, lowest pressure ratio {pressure.min():.3f}")
         plotter = scene((1500, 800))
-        base = surface.grid[0, -1, 0]
-        for part in sheet(upper_grid(surface), pressure):
-            plotter.add_mesh(part, scalars="value", cmap=BLUES, clim=(norm.vmin, norm.vmax), show_scalar_bar=False,
-                             smooth_shading=True, ambient=0.6, diffuse=0.45)
-        for part in base_face(surface):
-            plotter.add_mesh(part, color="#474747", ambient=0.5)
+        expanding_top(plotter, bool(i))
         picture_axes(figure, (0.0 + i / 2, 0.12, 0.5, 0.72),
-                     shoot(plotter, (base + 9, 8, 10), (base - 4.2, surface.grid[0, -1, 1] + 0.1, 0), 1.5))
+                     shoot(plotter, (base + 9, low + 9.4, 10), (base - 4.2, low + 0.1, 0), 1.5))
         figure.text(0.03 + i / 2, 0.9, title, fontsize=15, fontweight="bold")
-        figure.text(0.03 + i / 2, 0.835, f"L/D {best.performance['L_D']:.1f}", fontsize=14, color=MUTED)
-    colour_bar(figure, (0.36, 0.09, 0.28, 0.025), BLUES, norm, "Pressure on top, over freestream",
+        figure.text(0.03 + i / 2, 0.835, f"L/D {optimized_top(bool(i)).performance['L_D']:.1f}", fontsize=14,
+                    color=MUTED)
+    colour_bar(figure, (0.36, 0.09, 0.28, 0.025), BLUES, TOP_NORM, "Pressure on top, over freestream",
                [0.4, 0.6, 0.8, 1])
     figure.savefig(out / "expansion.png", dpi=125)
 
 
-def inlet(out):
-    design = design_busemann_inlet(M1=7, M_exit=3)
+MACH_NORM = Normalize(3, 7)
+
+
+def draw_inlet(ax, design):
     table, contour = design.flow_table, design.contour
     theta, mach = table["Theta (radians)"].values, table["Mach"].values
     x_end = contour[0, 0]
@@ -367,18 +386,24 @@ def inlet(out):
     field = np.where(angle < design.shock_angle, design.M_exit, field)
     wall = np.where(x < x_end, np.interp(x, contour[::-1, 0], contour[::-1, 1]), contour[0, 1])
     field = np.where((R > wall) & (x > contour[-1, 0]), np.nan, field)
-    figure, ax = plt.subplots(figsize=(18, 5.6))
-    norm = Normalize(3, 7)
     for sign in (1, -1):
-        ax.pcolormesh(X, sign * R, field, cmap=BLUES, norm=norm, shading="nearest", rasterized=True)
+        ax.pcolormesh(X, sign * R, field, cmap=BLUES, norm=MACH_NORM, shading="nearest", rasterized=True)
         inside = x > contour[-1, 0]
         ax.plot(x[inside], sign * wall[inside], color=INK, linewidth=3)
         ax.plot([0, x_end], [0, sign * contour[0, 1]], color=ORANGE, linewidth=2)
+
+
+def inlet(out):
+    design = design_busemann_inlet(M1=7, M_exit=3)
+    x_end = design.contour[0, 0]
+    figure, ax = plt.subplots(figsize=(18, 5.6))
+    draw_inlet(ax, design)
     ax.annotate("Shock", (x_end / 2, 0.55), (-14, 12), textcoords="offset points", ha="right", color=BACK,
                 fontweight="bold", arrowprops={"arrowstyle": "-", "color": BACK})
     ax.set_aspect("equal")
     ax.axis("off")
-    bar = figure.colorbar(matplotlib.cm.ScalarMappable(norm, BLUES), ax=ax, shrink=0.75, pad=0.015, ticks=range(3, 8))
+    bar = figure.colorbar(matplotlib.cm.ScalarMappable(MACH_NORM, BLUES), ax=ax, shrink=0.75, pad=0.015,
+                          ticks=range(3, 8))
     bar.outline.set_visible(False)
     bar.ax.tick_params(length=0)
     bar.ax.set_title("Mach", fontsize=11, fontweight="normal", color=MUTED, pad=10)
@@ -434,8 +459,262 @@ def accuracy(out):
     figure.savefig(out / "accuracy.png", dpi=125)
 
 
-IMAGES = {"hero": hero, "how_it_works": how_it_works, "optimizer": optimizer_run, "off_design": off_design,
-          "heating": heating_picture, "expansion": expansion, "inlet": inlet, "accuracy": accuracy}
+def solid(plotter, surface, color="#b4bcc6", **shading):
+    """The whole vehicle in one colour."""
+    edge = [] if surface.edge is None else sheet(surface.edge)
+    for part in sheet(surface.grid) + sheet(upper_grid(surface)) + edge:
+        plotter.add_mesh(part, color=color, smooth_shading=True, **{"ambient": 0.25, **shading})
+    for part in base_face(surface):
+        plotter.add_mesh(part, color="#474747", ambient=0.5)
+
+
+def shapes(out):
+    """The best shape at three spans, in the same conical flow."""
+    theta_s = ConicalFlowAnalyzer(M, 1.4).shock_angle(CONE)
+    figure = plt.figure(figsize=(16, 5.2))
+    for i, (name, span) in enumerate((("Narrow", 0.3), ("Medium", 0.5), ("Wide", 0.8))):
+        best = optimize_waverider(CONDITION, CONE, LENGTH, n_points=17, n_steps=12, max_iterations=200, limits={
+            "span_to_length": (0.99 * span, 1.01 * span), "volumetric_efficiency": (0.15, None)})
+        leading_edge, _ = leading_edge_from_shape(best.shape, theta_s, LENGTH, n_points=81)
+        surface = build_lower_surface(M, 1.4, theta_s, leading_edge, n_steps=40)
+        result = analyze(surface, CONDITION)
+        base = surface.grid[0, -1, 0]
+        plotter = scene((1100, 760))
+        solid(plotter, surface)
+        plotter.add_mesh(pv.lines_from_points(np.concatenate(
+            [leading_edge[::-1] * [1, 1, -1], leading_edge[1:]])), color=ORANGE, line_width=7)
+        middle = surface.grid[..., 1].mean()
+        picture_axes(figure, (0.005 + i / 3, 0.02, 0.323, 0.72),
+                     shoot(plotter, (base - 21, middle - 12, 16), (base - 4.0, middle, 0), 1.65))
+        figure.text(0.02 + i / 3, 0.9, name, fontsize=17, fontweight="bold")
+        figure.text(0.02 + i / 3, 0.815, f"L/D {result['L_D']:.1f}, span {result['span']:.1f} m, "
+                    f"volume {result['volume']:.1f} m³", fontsize=13.5, color=MUTED)
+    figure.savefig(out / "shapes.png", dpi=125)
+
+
+@cache
+def marched(M_flight, alpha_deg=2.0):
+    """The flow around the best vehicle at its base."""
+    sharp = vehicle(sharp=True)
+    flow = OffDesignFlow(M, 1.4, sharp.flow_table["Theta (radians)"].iloc[-1])
+    return leakage_from_march(smooth_blunt_waverider(sharp, M, 1.4, LENGTH / 300), flow, M_flight, alpha_deg, n_out=60)
+
+
+PRESSURES = LinearSegmentedColormap.from_list("pressures", [BACK, "#0e3d7e", "#257de0", "#84b9f3", "#eaf4ff"])
+PRESSURE_NORM = LogNorm(0.5, 5)
+
+
+def cross_section(ax, M_flight):
+    result = marched(M_flight)
+    field, march = result["march"].field, result["march"]
+    y, z = march.y[-1], march.z[-1]
+    for sign in (1, -1):
+        ax.pcolormesh(sign * field["z"], field["y"], np.maximum(field["p"], PRESSURE_NORM.vmin), cmap=PRESSURES,
+                      norm=PRESSURE_NORM, rasterized=True)
+        ax.fill(np.append(sign * z, 0), np.append(y, y[0]), color="#474747")
+    ax.set_facecolor(PRESSURES(PRESSURE_NORM(1)))
+    ax.set_aspect("equal")
+    ax.set(xlim=(-3.2, 3.2), ylim=(y.min() - 0.95, y.max() + 0.95))
+    ax.grid(False)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    return result["lift"]
+
+
+def leakage(out):
+    figure = plt.figure(figsize=(16, 5.6))
+    for i, (M_flight, text) in enumerate(((8, "Design speed: the shock meets the edges"),
+                                          (4, "Half of it: the shock is wider, and pressure escapes"))):
+        ax = figure.add_axes((0.02 + i * 0.49, 0.2, 0.47, 0.6))
+        lift = cross_section(ax, M_flight)
+        print(f"  Mach {M_flight}: lift ratio {lift:.3f}")
+        figure.text(0.02 + i * 0.49, 0.915, f"Mach {M_flight}", fontsize=17, fontweight="bold")
+        figure.text(0.02 + i * 0.49, 0.845, text, fontsize=13.5, color=MUTED)
+    colour_bar(figure, (0.36, 0.075, 0.28, 0.025), PRESSURES, PRESSURE_NORM, "Pressure over freestream",
+               [0.5, 1, 2, 4])
+    figure.savefig(out / "leakage.png", dpi=125)
+
+
+CG_HEIGHT = -0.03
+
+
+def top_view(ax, result, size=130):
+    """The vehicle from above, with the points that decide its balance, over its length."""
+    edge = vehicle().upper_edge
+    x, z = (edge[:, 0] - edge[0, 0]) / result["length"], edge[:, 2] / result["length"]
+    ax.fill(np.append(x[::-1], x), np.append(-z[::-1], z), color="#474747")
+    ax.scatter(result["x_neutral"], 0, s=3.2 * size, color=AQUA, edgecolor=BACK, linewidth=2, zorder=3)
+    ax.scatter(result["x_trim"], 0, s=size, color=BLUE, edgecolor=BACK, linewidth=2, zorder=4)
+    ax.scatter(result["x_centroid"], 0, s=size, color=ORANGE, edgecolor=BACK, linewidth=2, zorder=3)
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+
+def balance():
+    surface = vehicle()
+    flow = OffDesignFlow(M, 1.4, surface.flow_table["Theta (radians)"].iloc[-1])
+    return surface, flow
+
+
+def stability(out):
+    surface, flow = balance()
+    result = pitch(surface, CONDITION, flow, 1.5)
+    figure = plt.figure(figsize=(16, 5.4))
+    ax = figure.add_axes((0.02, 0.35, 0.5, 0.52))
+    top_view(ax, result)
+    figure.text(0.03, 0.905, "Where the weight must sit", fontsize=15, fontweight="bold")
+    for i, (name, colour, text) in enumerate((
+            ("x_neutral", AQUA, "Neutral point: stable only with the weight ahead of it"),
+            ("x_trim", BLUE, "Balance point: where the weight must be to fly without flaps"),
+            ("x_centroid", ORANGE, "Center of the volume: where a uniform vehicle would have it"))):
+        y = 0.3 - 0.075 * i
+        figure.text(0.035, y, "●", color=colour, fontsize=15, va="center")
+        figure.text(0.055, y, f"{result[name]:.2f}", fontsize=13, fontweight="bold", va="center")
+        figure.text(0.095, y, text, fontsize=13, color=MUTED, va="center")
+
+    ax = figure.add_axes((0.62, 0.15, 0.35, 0.66))
+    alphas = np.linspace(-1, 5, 13)
+    ax.axhline(0, color=MUTED, linewidth=1.5)
+    for x, colour, text in ((0.50, "#cce3fd", "0.50, stable"), (0.60, "#6aabf1", "0.60, stable"),
+                            (0.70, "#257de0", "0.70, unstable")):
+        moment = [pitch(surface, CONDITION, flow, a, cg=(x, CG_HEIGHT))["Cm_cg"] for a in alphas]
+        ax.plot(alphas, moment, color=colour)
+        ax.annotate(text, (alphas[-1], moment[-1]), (6, 0), textcoords="offset points", va="center")
+    ax.set(xlabel="Angle of attack, degrees", xlim=(-1, 6.4), xticks=range(-1, 6))
+    ax.set_title("Nose-up moment, for three centers of gravity")
+    figure.savefig(out / "stability.png", dpi=125)
+
+
+def with_flap(plotter, surface, flap):
+    solid(plotter, surface)
+    lower, upper = surface.grid, upper_grid(surface)
+    length = np.ptp(np.append(surface.edge[..., 0], lower[..., 0]))
+    below, above, *_ = _faces(flap, lower, upper, length, 24)
+    for face in (below, above):
+        for part in sheet(face):
+            plotter.add_mesh(part, color=ORANGE, ambient=0.25, smooth_shading=True)
+    for end in (0, -1):
+        side = np.stack([below[end], above[end]])
+        for part in sheet(side):
+            plotter.add_mesh(part, color=ORANGE, ambient=0.35)
+
+
+FLAP = Flap(chord=0.1)
+
+
+def flap_view(size, zoom):
+    surface = vehicle()
+    base, low = surface.grid[0, -1, 0], surface.grid[0, -1, 1]
+    plotter = scene(size)
+    with_flap(plotter, surface, FLAP.deflected(15))
+    return shoot(plotter, (base + 11, low + 9, 12), (base - 3.6, low + 0.35, 0), zoom)
+
+
+def flaps(out):
+    """The vehicle and the runs of the table in docs/manual/flaps.md."""
+    best = optimize_waverider(CONDITION, CONE, LENGTH, limits={"volume": (20, None), "span_to_length": (None, 0.8)})
+    surface = best.surface
+    flow = OffDesignFlow(M, 1.4, surface.flow_table["Theta (radians)"].iloc[-1])
+    lift = best.performance["CL"] * CONDITION.dynamic_pressure * best.performance["planform_area"]
+    places = np.array([0.56, 0.57, 0.58, 0.59, 0.60, 0.62, 0.65, 0.695])
+    runs = [trim_with_flap(surface, CONDITION, flow, FLAP, cg=(x, -0.02), lift=lift) for x in places]
+    for x, run in zip(places, runs):
+        print(f"  {x:.2f}  {run['deflection_deg']:.1f} deg  L/D {run['L_D']:.2f}  margin {run['static_margin']:.3f}")
+    stable = np.interp(0, [-r["static_margin"] for r in runs], places)
+    figure = plt.figure(figsize=(16, 5.2))
+    picture_axes(figure, (0.0, 0.0, 0.42, 0.86), flap_view((1400, 930), 1.45))
+    figure.text(0.03, 0.9, "A flap behind the base, 15° down", fontsize=15, fontweight="bold")
+    for i, (name, title) in enumerate((("deflection_deg", "Flap angle that balances it, degrees down"),
+                                       ("L_D", "Lift-to-drag ratio, balanced"))):
+        ax = figure.add_axes((0.46 + 0.285 * i, 0.15, 0.235, 0.66))
+        ax.axvspan(0.555, stable, color=AQUA, alpha=0.12, linewidth=0)
+        ax.plot(places, [r[name] for r in runs], "o-", color=BLUE, markersize=8, markeredgecolor=BACK,
+                markeredgewidth=1.5)
+        if not i:
+            ax.axhline(0, color=MUTED, linewidth=1.5)
+            ax.annotate("Barely\nstable", (0.557, 1.2), color=INK, fontsize=10)
+        ax.set(xlim=(0.555, 0.705), xlabel="Center of gravity, over the length from the nose")
+        ax.set_title(title)
+    figure.savefig(out / "flaps.png", dpi=125)
+
+
+# The README has one tile for each page of the manual, all of one size and without text
+
+TILE = (1200, 760)
+
+
+def plot_tile(path, draw):
+    figure = plt.figure(figsize=(TILE[0] / 100, TILE[1] / 100))
+    ax = figure.add_axes((0, 0, 1, 1))
+    ax.axis("off")
+    draw(ax)
+    figure.savefig(path, dpi=100, facecolor=figure.get_facecolor())
+
+
+def tiles(out):
+    surface, sharp = vehicle(), vehicle(sharp=True)
+    base, low = surface.grid[0, -1, 0], surface.grid[0, -1, 1]
+    theta_s = surface.flow_table["Theta (radians)"].iloc[-1]
+    front = ((-8, -11, 15), (base * 0.72, -0.9, 0))
+
+    plotter = scene(TILE)
+    shock = cone(theta_s, base, base * 0.1)
+    plotter.add_mesh(shock, color="#6aabf1", opacity=0.2, smooth_shading=True)
+    plotter.add_mesh(pv.lines_from_points(shock.points[np.isclose(shock.points[:, 0], base)]), color="#6aabf1",
+                     line_width=3)
+    for sign in (1, -1):
+        plotter.add_mesh(pv.lines_from_points(sharp.grid[:, 0] * [1, 1, sign]), color=ORANGE, line_width=6)
+        for line in sharp.grid[:-1:6]:
+            plotter.add_mesh(pv.lines_from_points(line * [1, 1, sign]), color="#cce3fd", line_width=3)
+    plt.imsave(out / "tile_shape.png", shoot(plotter, *front, 1.8))
+
+    def planforms(ax):
+        _, tried = optimized()
+        for tried_surface, _ in tried[::2]:
+            outline = tried_surface.upper_edge
+            x, z = outline[:, 0] - tried_surface.grid[0, -1, 0], outline[:, 2]
+            ax.plot(np.append(x[::-1], x), np.append(-z[::-1], z), color="#6aabf1", alpha=0.3, linewidth=1.5)
+        x, z = surface.upper_edge[:, 0] - base, surface.upper_edge[:, 2]
+        ax.plot(np.append(x[::-1], x), np.append(-z[::-1], z), color=ORANGE, linewidth=4)
+        ax.set_aspect("equal")
+        ax.margins(0.06)
+    plot_tile(out / "tile_optimize.png", planforms)
+
+    def section(ax):
+        cross_section(ax, 8)
+        ax.set(ylim=(-3.35, -3.35 + 6.4 * TILE[1] / TILE[0]))
+        ax.figure.set_facecolor(ax.get_facecolor())
+    plot_tile(out / "tile_forces.png", section)
+
+    result = pitch(surface, CONDITION, balance()[1], 1.5)
+
+    def points(ax):
+        top_view(ax, result, size=1100)
+        ax.margins(0.06)
+    plot_tile(out / "tile_stability.png", points)
+
+    plt.imsave(out / "tile_flaps.png", flap_view(TILE, 1.6))
+
+    plotter = scene(TILE)
+    add_heat(plotter, heated(surface)[0], ambient=0.55, diffuse=0.6)
+    for part in base_face(surface):
+        plotter.add_mesh(part, color="#474747", ambient=0.5)
+    plt.imsave(out / "tile_heating.png", shoot(plotter, (base - 21, low - 12, 16), (base - 4.4, low + 0.35, 0), 2.2))
+
+    plotter = scene(TILE)
+    expanding_top(plotter, True)
+    plt.imsave(out / "tile_upper_surface.png",
+               shoot(plotter, (base + 9, low + 9.4, 10), (base - 4.2, low + 0.1, 0), 1.6))
+
+    def duct(ax):
+        draw_inlet(ax, design_busemann_inlet(M1=7, M_exit=3))
+        ax.set_aspect("equal", adjustable="datalim")
+    plot_tile(out / "tile_inlet.png", duct)
+
+
+IMAGES = {"hero": hero, "tiles": tiles, "how_it_works": how_it_works, "shapes": shapes, "optimizer": optimizer_run,
+          "off_design": off_design, "leakage": leakage, "stability": stability, "flaps": flaps,
+          "expansion": expansion, "heating": heating_picture, "inlet": inlet, "accuracy": accuracy}
 
 if __name__ == "__main__":
     folder = Path(sys.argv[1] if len(sys.argv) > 1 else "docs/images")

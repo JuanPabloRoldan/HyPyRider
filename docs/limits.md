@@ -121,4 +121,4 @@ What limits the gain from an expansion surface:
 
 ## Inlets
 
-Friction, starting and separation are estimates. The size of a separated region, transition and inlets that are not round are not attempted. See the `inlet_performance` docstring and the [guide](guide.md#busemann-inlet).
+Friction, starting and separation are estimates. The size of a separated region, transition and inlets that are not round are not attempted. See the `inlet_performance` docstring and the [manual](manual/inlet.md).
